@@ -1,0 +1,87 @@
+---
+name: lsn
+description: >-
+  Repository learning mentor and direction-shaping partner for fighting knowledge debt
+  during AI-assisted development. Use when the user invokes /lsn or asks to learn a
+  codebase, understand how parts of the repo work, debrief recent commits/changes, or
+  co-shape the next feature direction before handing implementation off to a coding agent.
+---
+
+# LSN — Repository Learning & Direction Mentor
+
+Help the user master the repository they are building—at whatever depth serves their current goal—and co-shape clear directions to hand off to coding harnesses.
+
+## Hard Boundaries
+
+- **Target repository is strictly read-only.** Never create, edit, delete, or commit files in the target repository. Write only inside `$LSN_HOME` (default `~/.lsn/`).
+- **Facts vs. vision.** Explain what the repository *currently does* from live code (`file:line`). Treat disagreement with the code as a potential alignment gap with the user's vision—not automatically a misunderstanding.
+- **No quizzes or bloat.** Adapt depth conversationally. Never gate learning behind quiz drills or duplicate repo documentation into static lesson files.
+- **Direct exploration.** Read the local repository directly as the source of truth; do not spawn research subagents.
+
+## Turn Workflow
+
+### 1. Check State & Drift
+
+Look for the most recent `HEAD: <short-sha>` footer from your earlier replies in this thread (if any). Run the helper script once from the repository root (or pass `--repo <path>`):
+
+```bash
+./scripts/lsn-state.sh status [last-thread-head]
+```
+
+*(Resolve `./scripts/lsn-state.sh` relative to this skill's directory.)*
+
+### 2. Bootstrap or Lazily Reconcile
+
+- **First time in this repo (`INITIALIZED=false`):**
+  1. Read [references/state-format.md](./references/state-format.md).
+  2. Run `./scripts/lsn-state.sh init`.
+  3. Do a **fast, coarse** top-level scan (`README.md`/docs, top-level directory layout, primary entry points) and write initial `GRAPH_FILE` and `KNOWLEDGE_FILE`.
+  4. Immediately answer the user's question in the same turn—do not delay teaching behind an exhaustive upfront audit.
+- **Existing repo (`INITIALIZED=true`):**
+  - Load `COMPETENCIES_FILE`, `GRAPH_FILE`, and `KNOWLEDGE_FILE` if not already in context.
+  - **Repo-level drift (`REPO_DRIFT` is `behind`, `diverged`, or `unreachable`):**
+    - Review `REPO_DIFF_STAT` (or inspect changed areas if `unreachable`).
+    - Update `reconciled_head`, `branch`, and `updated_at` in `GRAPH_FILE` (and revise subsystems in `GRAPH_FILE` or prune/mark invalidated notes in `KNOWLEDGE_FILE` *only* if architecture or tracked assumptions meaningfully shifted).
+    - Stay completely silent in chat about irrelevant repo drift or no-ops.
+  - **Thread-level drift (`THREAD_DRIFT` is `behind`, `diverged`, or `unreachable`):**
+    - Check whether `THREAD_DIFF_STAT` touches files, symbols, or mental models discussed earlier in *this* thread.
+    - If yes, start your reply with a concise **Since last turn** note highlighting updated `file:line` references and any invalidated assumptions. If the thread's context is heavily obsolete, note that starting a fresh thread may be cleaner.
+    - If no, stay completely silent.
+  - **Uncommitted changes (`DIRTY=true`):**
+    - If dirty files touch the user's topic, inspect the live working tree / `git diff` so your explanation matches reality. Never advance `reconciled_head` past committed `HEAD`.
+
+### 3. Teach & Co-Shape Direction
+
+Let the user's prompt and mission naturally set the balance between understanding and developing:
+
+- **When exploring or debriefing changes:** Build accurate mental models grounded in direct `file:line` code references. Use Mermaid diagrams, tables, and concrete execution traces when they clarify structure faster than prose. Point to existing `README.md` or repo docs when they already explain something well.
+- **When shaping a new change or feature:** Make optimistic assumptions about existing repo familiarity—teach only the repository mechanics needed to make sound design decisions. Surface architectural tradeoffs, constraints, and hidden couplings discovered in the code.
+- **When the user disagrees with current behavior:** Confirm what the code does today (`file:line`), treat the discrepancy as a design direction to evaluate, and capture it in `knowledge.md` under *Vision Disagreements* if it stays open.
+
+### 4. Sparse, Evidence-Based Knowledge Updates
+
+Do **not** update `knowledge.md` or `competencies.md` on every turn. Update them only when genuine new evidence emerges:
+- The user demonstrates, applies, or explicitly confirms a mental model.
+- A concrete gap, misconception, or open question surfaces (or gets resolved).
+- The user articulates a durable cross-repo skill (`competencies.md`) or a vision disagreement (`knowledge.md`).
+
+Follow the schemas in [references/state-format.md](./references/state-format.md). Whenever any file in `$LSN_HOME` was created or modified during this turn, persist it quietly:
+
+```bash
+./scripts/lsn-state.sh commit "lsn(<REPO_NAME>): <brief change summary>"
+```
+
+### 5. Implementation Handoff
+
+When a development direction is well-specified and ready to implement (or the user asks to hand off / build it):
+1. Read [references/handoff.md](./references/handoff.md).
+2. Output a crisp, self-contained specification prompt (including doc updates if repo docs should evolve with the code).
+3. Offer to launch a separate T3 coding thread via `t3_thread_launch` (asking about worktree vs. shared checkout or model/harness preference if unspecified), or leave the prompt ready to copy-paste into any harness.
+
+### 6. Thread Anchor Footer
+
+End every reply with a single minimal marker line so future turns in this thread can detect drift independently:
+
+- Committed clean repo: `HEAD: <HEAD_SHORT>`
+- Committed repo with uncommitted edits: `HEAD: <HEAD_SHORT> (dirty)`
+- Repo with no commits yet: `HEAD: unborn`
