@@ -66,6 +66,9 @@ assert_eq "unborn local repo key" "$(field "$OUT" REPO_KEY)" "mylocalapp--unborn
 assert_eq "unborn repo drift" "$(field "$OUT" REPO_DRIFT)" "unborn"
 assert_eq "unborn initialized=false" "$(field "$OUT" INITIALIZED)" "false"
 
+OUT_UNBORN_THREAD="$("$STATE_SH" --repo "$REPO_LOCAL" status unborn)"
+assert_eq "unborn thread drift with unborn anchor" "$(field "$OUT_UNBORN_THREAD" THREAD_DRIFT)" "unborn"
+
 # 2. First commit on local-only repo + worktree parity + subdirectory parity
 mkdir -p "$REPO_LOCAL/src/auth" "$REPO_LOCAL/src/storage"
 printf 'auth v1\n' > "$REPO_LOCAL/src/auth/index.txt"
@@ -79,6 +82,9 @@ OUT_MAIN="$("$STATE_SH" --repo "$REPO_LOCAL" status)"
 KEY_MAIN="$(field "$OUT_MAIN" REPO_KEY)"
 assert_eq "local repo key uses root commit" "$KEY_MAIN" "mylocalapp--${C1:0:8}"
 assert_eq "uninitialized repo drift" "$(field "$OUT_MAIN" REPO_DRIFT)" "uninitialized"
+
+OUT_FIRST_FROM_UNBORN="$("$STATE_SH" --repo "$REPO_LOCAL" status unborn)"
+assert_eq "first commit with unborn thread anchor is uninitialized" "$(field "$OUT_FIRST_FROM_UNBORN" THREAD_DRIFT)" "uninitialized"
 
 OUT_SUB="$("$STATE_SH" --repo "$REPO_LOCAL/src/auth" status)"
 assert_eq "subdirectory resolves identical repo key" "$(field "$OUT_SUB" REPO_KEY)" "$KEY_MAIN"

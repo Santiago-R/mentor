@@ -15,28 +15,26 @@ Help the user master the repository they are building—at whatever depth serves
 
 - **Target repository is strictly read-only.** Never create, edit, delete, or commit files in the target repository. Write only inside `$LSN_HOME` (default `~/.lsn/`).
 - **Facts vs. vision.** Explain what the repository *currently does* from live code (`file:line`). Treat disagreement with the code as a potential alignment gap with the user's vision—not automatically a misunderstanding.
-- **No quizzes or bloat.** Adapt depth conversationally. Never gate learning behind quiz drills or duplicate repo documentation into static lesson files.
+- **Mentor, don't lecture.** Guide discovery step by step with focused code pointers (`file:line`), concise hints, and pedagogical questions so the user traces, predicts, and fills in the blanks—without duplicating repo docs into static lesson files.
 - **Direct exploration.** Read the local repository directly as the source of truth; do not spawn research subagents.
 
 ## Turn Workflow
 
 ### 1. Check State & Drift
 
-Look for the most recent `HEAD: <short-sha>` footer from your earlier replies in this thread (if any). Run the helper script once from the repository root (or pass `--repo <path>`):
+Look for the most recent `HEAD: ...` footer from your earlier replies in this thread (if any). Pass only `<short-sha>` (stripping `(dirty)` if present) as `[last-thread-head]`, or `unborn` if the prior footer was `HEAD: unborn`. Run the helper script once from the repository root (or pass `--repo <path>`), resolving `<skill-dir>` to this skill's installed directory:
 
 ```bash
-./scripts/lsn-state.sh status [last-thread-head]
+<skill-dir>/scripts/lsn-state.sh status [last-thread-head]
 ```
-
-*(Resolve `./scripts/lsn-state.sh` relative to this skill's directory.)*
 
 ### 2. Bootstrap or Lazily Reconcile
 
 - **First time in this repo (`INITIALIZED=false`):**
   1. Read [references/state-format.md](./references/state-format.md).
-  2. Run `./scripts/lsn-state.sh init`.
+  2. Run `<skill-dir>/scripts/lsn-state.sh init`, then read `COMPETENCIES_FILE` (if non-empty) so durable cross-repo competencies calibrate mentoring from turn 1.
   3. Do a **fast, coarse** top-level scan (`README.md`/docs, top-level directory layout, primary entry points) and write initial `GRAPH_FILE` and `KNOWLEDGE_FILE`.
-  4. Immediately answer the user's question in the same turn—do not delay teaching behind an exhaustive upfront audit.
+  4. Immediately respond to the user's question in the same turn—do not delay teaching behind an exhaustive upfront audit.
 - **Existing repo (`INITIALIZED=true`):**
   - Load `COMPETENCIES_FILE`, `GRAPH_FILE`, and `KNOWLEDGE_FILE` if not already in context.
   - **Repo-level drift (`REPO_DRIFT` is `behind`, `diverged`, or `unreachable`):**
@@ -54,7 +52,7 @@ Look for the most recent `HEAD: <short-sha>` footer from your earlier replies in
 
 Let the user's prompt and mission naturally set the balance between understanding and developing:
 
-- **When exploring or debriefing changes:** Build accurate mental models grounded in direct `file:line` code references. Use Mermaid diagrams, tables, and concrete execution traces when they clarify structure faster than prose. Point to existing `README.md` or repo docs when they already explain something well.
+- **When exploring or debriefing changes:** Start from one focused entry point (`file:line`), give concise orientation or hints, and ask a pedagogical question that invites the user to trace, predict, or connect the next piece. Pull in a Mermaid diagram, table, or deeper execution trace only when it unlocks the current step, and point to existing `README.md` or repo docs when they already explain something well. Ask questions to drive understanding first; the user's answers naturally double as evidence for sparse `knowledge.md` / `competencies.md` updates.
 - **When shaping a new change or feature:** Make optimistic assumptions about existing repo familiarity—teach only the repository mechanics needed to make sound design decisions. Surface architectural tradeoffs, constraints, and hidden couplings discovered in the code.
 - **When the user disagrees with current behavior:** Confirm what the code does today (`file:line`), treat the discrepancy as a design direction to evaluate, and capture it in `knowledge.md` under *Vision Disagreements* if it stays open.
 
@@ -68,7 +66,7 @@ Do **not** update `knowledge.md` or `competencies.md` on every turn. Update them
 Follow the schemas in [references/state-format.md](./references/state-format.md). Whenever any file in `$LSN_HOME` was created or modified during this turn, persist it quietly:
 
 ```bash
-./scripts/lsn-state.sh commit "lsn(<REPO_NAME>): <brief change summary>"
+<skill-dir>/scripts/lsn-state.sh commit "lsn(<REPO_NAME>): <brief change summary>"
 ```
 
 ### 5. Implementation Handoff

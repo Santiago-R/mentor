@@ -142,7 +142,7 @@ print_drift_section() {
     return
   fi
 
-  if [ -z "$base_sha" ]; then
+  if [ -z "$base_sha" ] || [ "$base_sha" = "unborn" ]; then
     echo "${prefix}_DRIFT=uninitialized"
     return
   fi

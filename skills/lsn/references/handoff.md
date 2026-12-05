@@ -37,7 +37,7 @@ Present a crisp, self-contained specification prompt inside a fenced code block 
 
 ## 2. Launching a Separate T3 Coding Thread (Optional)
 
-If T3 Code's `t3_thread_launch` tool is available in your environment:
+If T3 Code's `t3_thread_launch` tool is available in your environment (if deferred in the host harness, load its schema via `tool_search` and invoke it via `tool_call`):
 
 1. **Offer, don't ambush:** After presenting the spec prompt, offer to launch a dedicated T3 coding thread with it (unless the user already explicitly asked you to launch one right away).
 2. **Confirm key choices only if unclear:**

@@ -1,12 +1,12 @@
 # LSN-T3
 
-**LSN** ("lesson") is a lightweight global skill pack for **T3 Code** (and multi-harness CLI agents) designed to fight knowledge debt during AI-assisted development.
+**LSN** is a lightweight global skill pack for **T3 Code** designed to fight knowledge debt during AI-assisted development.
 
-Instead of building a custom IDE fork, static lesson files, or background commit daemons, LSN closes the development loop with a single mentoring skill that:
-- Helps you build accurate, code-grounded (`file:line`) understanding of the repository you are evolving
+LSN closes the development loop with a single mentoring skill that:
+- Helps you build understanding of the repository you are evolving, including code references (`file:line`)
 - Tracks durable cross-repo competencies and ephemeral repo-specific knowledge in a personal Git-versioned `~/.lsn/` repo (never dirtying target repositories)
 - Reconciles lazily against Git commits at the start of each turn—staying silent on no-ops while tracking per-thread drift independently
-- Treats the target repository as **strictly read-only**, handing implementation off via a crisp, self-contained specification prompt (and optional `t3_thread_launch`)
+- Treats the target repository as read-only, handing implementation off via a specification prompt (and optional `t3_thread_launch`)
 
 See [docs/foundation.md](./docs/foundation.md) for the core principles and [docs/implementation-plan.md](./docs/implementation-plan.md) for the architectural design.
 
