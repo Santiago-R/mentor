@@ -47,7 +47,7 @@ When T3 Code's `delegate_task` is available, prefer it over launching a separate
    - **Model / provider:** Inherit current settings unless the user requests a specific provider/model.
 3. **Discover capabilities once:** Call `orchestrator_capabilities` once per thread before the first `delegate_task` call (needed to resolve provider/model options accurately).
 4. **Delegate asynchronously:** Call `delegate_task` with `mode: "async"`, `role: "implementation"`, `isolation: "shared"` (or `"worktree"` if requested), a clear `title`, and the self-contained spec prompt in `task`.
-5. **End the turn without polling:** Do not poll `task_status` or sleep. Tell the user the implementation is running—including the delegated thread's `link` verbatim when returned—and end the turn. When the delegate finishes, T3 wakes this lesson thread automatically—inspect `git diff` / `git status` and guide a Socratic debrief before the user commits.
+5. **End the turn without polling or narration:** Do not poll `task_status`, sleep, or narrate the async/wakeup mechanics (subagents are already visible in the UI). End the turn with just the returned thread's `link` verbatim (when returned). When T3 resumes this thread, inspect `git diff` / `git status` and guide a concise debrief before the user commits.
 
 ## 3. Opt-In: Standalone T3 Coding Thread (`t3_thread_launch`)
 
@@ -56,6 +56,5 @@ Use `t3_thread_launch` only when the user wants a separate top-level thread to d
 1. **Confirm choices only if unclear:** Shared checkout vs. isolated worktree (`workspaceStrategy`), and any model/harness preference.
 2. **Launch cleanly:** Call `t3_thread_launch` with the self-contained spec prompt in `message` and a clear `title`.
 3. **Link verbatim:** In your reply, include the returned thread's `link` verbatim.
-4. **Close the loop:** Remind the user to return to this lesson thread (or start a new one) once the coding thread finishes so LSN can debrief the diff or new commits.
 
 If neither T3 orchestration tool is available (non-T3 harness), simply present the copy-pasteable prompt block with zero ceremony.
