@@ -22,7 +22,7 @@ Help the user master the repository they are building—at whatever depth serves
 
 ### 1. Check State & Drift
 
-Look for the most recent `HEAD: ...` footer from your earlier replies in this thread (if any). Pass only `<short-sha>` (stripping `(dirty)` if present) as `[last-thread-head]`, or `unborn` if the prior footer was `HEAD: unborn`. Run the helper script once from the repository root (or pass `--repo <path>`), resolving `<skill-dir>` to this skill's installed directory:
+Look for the most recent `lsn-state.sh status` tool output from an earlier turn in this thread (if any). Pass its `HEAD_SHORT=` value as `[last-thread-head]`—or pass `unborn` if `HEAD=` was empty on that turn, and omit `[last-thread-head]` if no prior status output is present in context (e.g., on turn 1 or after compaction). Run the helper script once from the repository root (or pass `--repo <path>`), resolving `<skill-dir>` to this skill's installed directory:
 
 ```bash
 <skill-dir>/scripts/lsn-state.sh status [last-thread-head]
@@ -73,13 +73,5 @@ Follow the schemas in [references/state-format.md](./references/state-format.md)
 
 When a development direction is well-specified and ready to implement (or the user asks to hand off / build it):
 1. Read [references/handoff.md](./references/handoff.md).
-2. Output a crisp, self-contained specification prompt (including doc updates if repo docs should evolve with the code).
-3. Offer to launch a separate T3 coding thread via `t3_thread_launch` (asking about worktree vs. shared checkout or model/harness preference if unspecified), or leave the prompt ready to copy-paste into any harness.
-
-### 6. Thread Anchor Footer
-
-End every reply with a single minimal marker line so future turns in this thread can detect drift independently:
-
-- Committed clean repo: `HEAD: <HEAD_SHORT>`
-- Committed repo with uncommitted edits: `HEAD: <HEAD_SHORT> (dirty)`
-- Repo with no commits yet: `HEAD: unborn`
+2. Output a crisp, self-contained specification prompt (including doc updates if repo docs should evolve with the code, and instructing the coding agent to leave edits uncommitted by default).
+3. In T3 Code, offer to delegate implementation asynchronously via `delegate_task` (`mode: "async"`, shared checkout by default) so this lesson thread wakes up automatically to debrief the `git diff` before the user commits—or use `t3_thread_launch` if the user prefers a separate top-level thread to drive directly. In non-T3 harnesses, leave the prompt ready to copy-paste.
