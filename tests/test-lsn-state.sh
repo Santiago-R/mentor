@@ -197,23 +197,35 @@ fi
 
 # 9. Installer test in isolated HOME
 FAKE_HOME="$TMP_BASE/fake-home"
-mkdir -p "$FAKE_HOME/.agents" "$FAKE_HOME/.claude" "$FAKE_HOME/.codex" "$FAKE_HOME/.gemini"
+mkdir -p "$FAKE_HOME/.agents" "$FAKE_HOME/.claude" "$FAKE_HOME/.codex" "$FAKE_HOME/.gemini" "$FAKE_HOME/.config/opencode" "$FAKE_HOME/.pi" "$FAKE_HOME/.cursor"
 INST_OUT="$(HOME="$FAKE_HOME" LSN_HOME="$FAKE_HOME/.lsn" "$INSTALL_SH" --init-home)"
 assert_contains "installs to .agents" "$INST_OUT" "$FAKE_HOME/.agents/skills/lsn"
 assert_contains "installs to .claude" "$INST_OUT" "$FAKE_HOME/.claude/skills/lsn"
 assert_contains "installs to .codex" "$INST_OUT" "$FAKE_HOME/.codex/skills/lsn"
 assert_contains "installs to .gemini/config" "$INST_OUT" "$FAKE_HOME/.gemini/config/skills/lsn"
+assert_contains "installs to .config/opencode" "$INST_OUT" "$FAKE_HOME/.config/opencode/skills/lsn"
+assert_contains "installs to .pi/agent" "$INST_OUT" "$FAKE_HOME/.pi/agent/skills/lsn"
+assert_contains "installs to .cursor" "$INST_OUT" "$FAKE_HOME/.cursor/skills/lsn"
 [ -L "$FAKE_HOME/.gemini/config/skills/lsn" ] && assert_eq "symlink created for Antigravity" "yes" "yes" || assert_eq "symlink created for Antigravity" "no" "yes"
+[ -L "$FAKE_HOME/.config/opencode/skills/lsn" ] && assert_eq "symlink created for OpenCode" "yes" "yes" || assert_eq "symlink created for OpenCode" "no" "yes"
+[ -L "$FAKE_HOME/.pi/agent/skills/lsn" ] && assert_eq "symlink created for Pi" "yes" "yes" || assert_eq "symlink created for Pi" "no" "yes"
+[ -L "$FAKE_HOME/.cursor/skills/lsn" ] && assert_eq "symlink created for Cursor" "yes" "yes" || assert_eq "symlink created for Cursor" "no" "yes"
 [ -d "$FAKE_HOME/.lsn/.git" ] && assert_eq "--init-home creates ~/.lsn git repo" "yes" "yes" || assert_eq "--init-home creates ~/.lsn git repo" "no" "yes"
 
 # Idempotent second install
 INST_OUT_2="$(HOME="$FAKE_HOME" LSN_HOME="$FAKE_HOME/.lsn" "$INSTALL_SH")"
 assert_contains "re-install is idempotent" "$INST_OUT_2" "Already linked:"
+assert_contains "opencode re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.config/opencode/skills/lsn"
+assert_contains "pi re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.pi/agent/skills/lsn"
+assert_contains "cursor re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.cursor/skills/lsn"
 
 # Clean uninstall
 UNINST_OUT="$(HOME="$FAKE_HOME" LSN_HOME="$FAKE_HOME/.lsn" "$INSTALL_SH" --uninstall)"
 assert_contains "uninstall removes symlink" "$UNINST_OUT" "Removed:"
-[ ! -e "$FAKE_HOME/.agents/skills/lsn" ] && assert_eq "agents symlink removed" "yes" "yes" || assert_eq "agents symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.agents/skills/lsn" ] && [ ! -e "$FAKE_HOME/.agents/skills/lsn" ] && assert_eq "agents symlink removed" "yes" "yes" || assert_eq "agents symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.config/opencode/skills/lsn" ] && [ ! -e "$FAKE_HOME/.config/opencode/skills/lsn" ] && assert_eq "opencode symlink removed" "yes" "yes" || assert_eq "opencode symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.pi/agent/skills/lsn" ] && [ ! -e "$FAKE_HOME/.pi/agent/skills/lsn" ] && assert_eq "pi symlink removed" "yes" "yes" || assert_eq "pi symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.cursor/skills/lsn" ] && [ ! -e "$FAKE_HOME/.cursor/skills/lsn" ] && assert_eq "cursor symlink removed" "yes" "yes" || assert_eq "cursor symlink removed" "no" "yes"
 
 echo ""
 echo "Summary: $PASS passed, $FAIL failed"

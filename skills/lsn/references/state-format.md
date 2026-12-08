@@ -86,6 +86,7 @@ Durable, cross-repository technical understanding and mental models. Keep entrie
 
 Write to `knowledge.md` or `competencies.md` **only** when a turn produces genuine signal:
 - **Record mastery only on evidence:** The user accurately explains, critiques, or builds a design on top of a concept—not merely because you explained it and they said "got it".
+- **Capture milestones:** Completed handoff debriefs and settled architectural decisions are strong natural moments to record the repo mental models the user actively shaped or confirmed in `knowledge.md` (and any durable cross-repo concepts demonstrated in `competencies.md`).
 - **Separate gaps from disagreements:** If the user pushes back on how the code works, check whether it is a misunderstanding of current behavior or an intentional disagreement with the design; file design disagreements under *Vision Disagreements*.
 - **Prune aggressively:** When code changes invalidate an old note, or an open question/disagreement is resolved, update or remove the entry rather than appending history logs. Git history inside `$LSN_HOME` already preserves past states.
 - **No per-turn churn:** If a turn only answered a quick lookup with no meaningful shift in understanding, skip writing `knowledge.md`/`competencies.md`.

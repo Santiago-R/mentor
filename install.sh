@@ -34,6 +34,8 @@ Detected harness directories (when parent root exists):
   ~/.gemini/config/skills
   ~/.gemini/skills          (only if already present)
   ~/.config/opencode/skills
+  ~/.pi/agent/skills
+  ~/.cursor/skills
 EOF
 }
 
@@ -86,6 +88,8 @@ discover_targets() {
   [ -d "$HOME/.gemini" ] && found+=("$HOME/.gemini/config/skills")
   [ -d "$HOME/.gemini/skills" ] && found+=("$HOME/.gemini/skills")
   [ -d "$HOME/.config/opencode" ] && found+=("$HOME/.config/opencode/skills")
+  [ -d "$HOME/.pi" ] && found+=("$HOME/.pi/agent/skills")
+  [ -d "$HOME/.cursor" ] && found+=("$HOME/.cursor/skills")
 
   if [ ${#found[@]} -eq 0 ]; then
     found+=("$HOME/.agents/skills")
