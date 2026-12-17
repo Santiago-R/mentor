@@ -114,13 +114,13 @@ updated_at: $today
 
 # General Competencies
 
-Durable, cross-repository technical understanding and mental models. Keep entries concise and evidence-based.
+Durable cross-repository technical understanding and mental models. Keep entries concise and evidence-based.
 
-## Solid
+Solid:
 
-## Developing
+Developing:
 
-## Learning Goals
+Learning Goals:
 EOF
     echo "Created $LSN_HOME/competencies.md"
   fi
