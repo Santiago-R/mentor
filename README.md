@@ -53,3 +53,7 @@ Run the automated test suite for `mentor-state.sh` and `install.sh` against isol
 ```bash
 ./tests/test-mentor-state.sh
 ```
+
+## License
+
+MIT. See [LICENSE](./LICENSE).
