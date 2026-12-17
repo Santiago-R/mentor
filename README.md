@@ -1,33 +1,44 @@
 # Mentor
 
-This portable global skill pack fights knowledge debt during AI-assisted development. It pairs a harness-agnostic mentoring core with per-harness references under `skills/mentor/references/harnesses/`. In T3 Code, the skill uses interactive HTML visuals, clickable file-viewer links, and the shared browser.
+AI coding agents ship features faster than you can absorb them. Mentor is a global skill that helps you stay in command of the codebase you are building.
 
-The mentoring skill closes the development loop across your projects:
-- Builds understanding of your repository grounded in live code (`file:line`).
-- Tracks durable cross-repo skills and ephemeral repo knowledge in a personal Git-versioned `~/.mentor/` directory outside target repositories.
-- Reconciles lazily against Git commits on turn 1, after handoffs or compaction, or when new commits exist, staying silent on no-ops while tracking per-thread drift independently.
-- Keeps the target repository read-only and hands implementation off via a self-contained specification prompt to your harness's coding subagent (or a fenced prompt fallback).
+Invoke `/mentor` in any repository to walk through a subsystem, debrief recent commits, or talk through a feature design before handing implementation off to a coding agent. Mentor reads live code, explains one layer at a time with `file:line` pointers, and asks questions that help you build a real mental model. It never edits your repository directly.
 
-See [docs/foundation.md](./docs/foundation.md) for the core principles and design rationale behind the mentoring workflow.
+Try prompts like these:
+- `/mentor walk me through how authentication works in this repo`
+- `/mentor debrief the last three commits and highlight what changed`
+- `/mentor let's design webhook retries before we implement them`
+
+## Using Mentor
+
+Mentor closes the loop in your workflow:
+1. Explore a subsystem or debrief recent changes grounded in live `file:line` references.
+2. Talk through tradeoffs, constraints, and edge cases until you agree on a design.
+3. Hand off a self-contained specification prompt to your harness's coding subagent, which leaves edits uncommitted in your working tree.
+4. Inspect and debrief the uncommitted diff with Mentor before you commit.
+
+Mentor works across T3 Code, Claude Code, Codex, Cursor, Gemini/Antigravity, OpenCode, and Pi. In T3 Code, it also uses interactive HTML visuals, clickable file links, and the shared browser preview.
 
 ## Installation
 
-Clone this repository and symlink the `mentor` skill into your detected harness directories:
+Prerequisites: `git` and Python 3.
+
+Clone this repository and link the `mentor` skill into your detected harness directories:
 
 ```bash
-./install.sh --init-home
+python3 install.py --init-home
 ```
 
-`install.sh` auto-detects installed harness roots under `$HOME` (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`, `~/.cursor/skills`) and symlinks `skills/mentor` into each. Because it uses symlinks, `git pull` updates the skill everywhere at once.
+Use `python install.py --init-home` on Windows or `./install.py --init-home` on Unix. `install.py` auto-detects installed harness directories under `$HOME` (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`, `~/.cursor/skills`) and links `skills/mentor` into each. Running `git pull` updates every linked harness at once.
 
-Useful flags:
-- `./install.sh --target ~/.claude/skills`: install to a specific skills directory (repeatable).
-- `./install.sh --uninstall`: remove symlinks pointing to this repository.
-- `MENTOR_HOME=/custom/path`: override the default `~/.mentor` state directory.
+Useful options:
+- `python3 install.py --target ~/.claude/skills` installs into a specific skills directory (repeatable).
+- `python3 install.py --uninstall` removes links pointing to this repository.
+- `MENTOR_HOME=/custom/path` overrides the default `~/.mentor` state directory.
 
 ## How It Works
 
-All state lives outside your target repositories in a single personal Git repository (`~/.mentor/`):
+Mentor keeps all learning state outside your target repositories in a personal Git repository (`~/.mentor/` by default):
 
 ```text
 ~/.mentor/
@@ -38,20 +49,19 @@ All state lives outside your target repositories in a single personal Git reposi
         └── knowledge.md            # Tier 2: repo understanding, open gaps, vision disagreements
 ```
 
-`mentor-state.sh` derives `<repo-key>` from the repository's canonical `origin` remote (or `<dirname>--<root-commit>` for local-only repositories) using `git rev-parse --git-common-dir`. Main checkouts and linked Git worktrees share the same state.
+`skills/mentor/scripts/mentor-state.py` derives `<repo-key>` from the canonical `origin` remote (or `<dirname>--<root-commit>` for local-only repos) using `git rev-parse --git-common-dir`. Main checkouts and linked Git worktrees share the same state.
 
-1. Open any project in your harness and invoke `/mentor` to explore a subsystem, debrief recent commits, or specify a feature. In T3 Code, Mentor loads `references/harnesses/t3-code.md` on turn 1 for HTML visuals, inline media, clickable links, and browser preview. Other harnesses load their reference lazily at handoff.
-2. On the first turn in a repo, Mentor scans `README.md`, docs, and directory layout, seeds `graph.md`, and answers your question immediately.
-3. On later turns when commits may exist, `skills/mentor/scripts/mentor-state.sh` compares `HEAD` against `reconciled_head` and this thread's last `HEAD_SHORT`. Reconciliation stays silent when nothing relevant changed.
-4. When a change is ready to build, Mentor passes a self-contained specification prompt to your active coding subagent and leaves edits uncommitted. It falls back to a fenced prompt in chat when no coding subagent exists or when requested.
-5. After a delegated implementation finishes, Mentor inspects the uncommitted `git diff` and guides a concise debrief before you commit. If you committed externally, Mentor picks up the new commits lazily on your next turn.
+On turn 1, after compaction, or when new commits may exist, `mentor-state.py` compares `HEAD` against `reconciled_head` and the thread's last `HEAD_SHORT`. Reconciliation updates the subsystem map lazily and stays silent when nothing relevant changed.
+
+See [docs/foundation.md](./docs/foundation.md) for the design principles and rationale behind this workflow.
 
 ## Testing
 
-Run the automated test suite for `mentor-state.sh` and `install.sh` against isolated temporary repositories:
+Run the automated test suite for `mentor-state.py` and `install.py` against isolated temporary repositories:
 
 ```bash
-./tests/test-mentor-state.sh
+./tests/test_mentor_state.py
+# or: python3 -m unittest discover -s tests
 ```
 
 ## License

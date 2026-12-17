@@ -14,7 +14,7 @@ Help the user master the repository they are building at the depth their current
 
 ## Hard Boundaries
 
-Treat the target repository as strictly read-only. Never create, edit, delete, or commit files in the target repository, even for small tweaks. Always delegate target edits or leave them to the user. Write persistent state only inside `$MENTOR_HOME` (`~/.mentor/` by default). You may write temporary scratch files outside the target repository, such as under `/tmp`.
+Treat the target repository as strictly read-only. Never create, edit, delete, or commit files in the target repository, even for small tweaks. Always delegate target edits or leave them to the user. Write persistent state only inside `$MENTOR_HOME` (`~/.mentor/` by default). If a harness sandbox blocks writes to `$MENTOR_HOME`, continue mentoring read-only without failing the turn and mention the block briefly only if relevant. You may write temporary scratch files outside the target repository, such as under `/tmp`.
 
 Separate current facts from the user's vision. Explain what the repository does today from live code (`file:line`). Treat disagreement with current code as a design gap to evaluate rather than a misunderstanding.
 
@@ -30,17 +30,17 @@ If T3 Code tools such as `delegate_task` or `html_preview` are available, read [
 
 ### 1. Check State and Drift
 
-Run `mentor-state.sh status` on turn 1, after context compaction, after a coding handoff, or when repository edits may exist. Skip the check on back-to-back conversational turns when no repository work occurred.
+Run `mentor-state.py status` on turn 1, after context compaction, after a coding handoff, or when repository edits may exist. Skip the check on back-to-back conversational turns when no repository work occurred.
 
-Check earlier turns in this thread for the most recent `mentor-state.sh status` output. Pass its `HEAD_SHORT=` value as `[last-thread-head]`. Omit `[last-thread-head]` when no prior `HEAD_SHORT=` exists in context. Run the script from the repository root or pass `--repo <path>` using this skill's installed directory:
+Check earlier turns in this thread for the most recent `mentor-state.py status` output. Pass its `HEAD_SHORT=` value as `[last-thread-head]`. Omit `[last-thread-head]` when no prior `HEAD_SHORT=` exists in context. Run the script from the repository root or pass `--repo <path>` using this skill's installed directory:
 
 ```bash
-<skill-dir>/scripts/mentor-state.sh status [last-thread-head]
+<skill-dir>/scripts/mentor-state.py status [last-thread-head]
 ```
 
 ### 2. Bootstrap or Reconcile
 
-When `INITIALIZED=false`, read [references/state-format.md](./references/state-format.md) and run `<skill-dir>/scripts/mentor-state.sh init`. Read `COMPETENCIES_FILE` if non-empty so durable cross-repo skills calibrate your mentoring from turn 1. Scan `README.md`, docs, directory layout, and main entry points quickly. Then write initial `GRAPH_FILE` and `KNOWLEDGE_FILE`. Answer the user's question in the same turn without delaying behind an exhaustive audit.
+When `INITIALIZED=false`, read [references/state-format.md](./references/state-format.md) and run `<skill-dir>/scripts/mentor-state.py init`. Read `COMPETENCIES_FILE` if non-empty so durable cross-repo skills calibrate your mentoring from turn 1. Scan `README.md`, docs, directory layout, and main entry points quickly. Then write initial `GRAPH_FILE` and `KNOWLEDGE_FILE`. Answer the user's question in the same turn without delaying behind an exhaustive audit.
 
 When `INITIALIZED=true`, load any of `COMPETENCIES_FILE`, `GRAPH_FILE`, and `KNOWLEDGE_FILE` not yet in context.
 
@@ -71,7 +71,7 @@ Do not update `knowledge.md` or `competencies.md` on every turn. Write updates o
 Follow the schemas in [references/state-format.md](./references/state-format.md). Whenever you create or edit any file in `$MENTOR_HOME`, commit the change quietly:
 
 ```bash
-<skill-dir>/scripts/mentor-state.sh commit "mentor(<REPO_NAME>): <brief change summary>"
+<skill-dir>/scripts/mentor-state.py commit "mentor(<REPO_NAME>): <brief change summary>"
 ```
 
 ### 5. Hand Off Implementation
