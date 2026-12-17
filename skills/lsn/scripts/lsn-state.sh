@@ -138,17 +138,12 @@ print_drift_section() {
   local head_sha="$3"
 
   if [ -z "$head_sha" ]; then
-    echo "${prefix}_DRIFT=unborn"
+    echo "${prefix}_DRIFT=none"
     return
   fi
 
-  if [ -z "$base_sha" ] || [ "$base_sha" = "unborn" ]; then
-    echo "${prefix}_DRIFT=uninitialized"
-    return
-  fi
-
-  if ! git_target cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-    echo "${prefix}_DRIFT=unreachable"
+  if [ -z "$base_sha" ] || ! git_target cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+    echo "${prefix}_DRIFT=changed"
     return
   fi
 
@@ -160,17 +155,11 @@ print_drift_section() {
     return
   fi
 
-  local drift_kind="diverged"
-  if git_target merge-base --is-ancestor "$base_full" "$head_sha" 2>/dev/null; then
-    drift_kind="behind"
-  fi
-  echo "${prefix}_DRIFT=${drift_kind}"
+  echo "${prefix}_DRIFT=changed"
 
-  if [ "$drift_kind" = "behind" ]; then
-    echo "${prefix}_COMMITS_BEGIN"
-    git_target log --oneline -n 20 "${base_full}..${head_sha}" 2>/dev/null || true
-    echo "${prefix}_COMMITS_END"
-  fi
+  echo "${prefix}_COMMITS_BEGIN"
+  git_target log --oneline -n 20 "${base_full}..${head_sha}" 2>/dev/null || true
+  echo "${prefix}_COMMITS_END"
 
   echo "${prefix}_DIFF_STAT_BEGIN"
   git_target diff --stat "${base_full}..${head_sha}" 2>/dev/null || true
@@ -227,7 +216,11 @@ cmd_status() {
     echo "DIRTY_FILES_END"
   fi
 
-  print_drift_section "REPO" "$reconciled_head" "$head_full"
+  if [ "$initialized" = "false" ]; then
+    echo "REPO_DRIFT=none"
+  else
+    print_drift_section "REPO" "$reconciled_head" "$head_full"
+  fi
 
   if [ -n "$thread_head" ]; then
     echo "THREAD_HEAD=$thread_head"

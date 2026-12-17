@@ -32,7 +32,7 @@ If T3 Code tools such as `delegate_task` or `html_preview` are available, read [
 
 Run `lsn-state.sh status` on turn 1, after context compaction, after a coding handoff, or when repository edits may exist. Skip the check on back-to-back conversational turns when no repository work occurred.
 
-Check earlier turns in this thread for the most recent `lsn-state.sh status` output. Pass its `HEAD_SHORT=` value as `[last-thread-head]`, or pass `unborn` if `HEAD=` was empty on that turn. Omit `[last-thread-head]` when no prior status output exists in context. Run the script from the repository root or pass `--repo <path>` using this skill's installed directory:
+Check earlier turns in this thread for the most recent `lsn-state.sh status` output. Pass its `HEAD_SHORT=` value as `[last-thread-head]`. Omit `[last-thread-head]` when no prior `HEAD_SHORT=` exists in context. Run the script from the repository root or pass `--repo <path>` using this skill's installed directory:
 
 ```bash
 <skill-dir>/scripts/lsn-state.sh status [last-thread-head]
@@ -44,9 +44,9 @@ When `INITIALIZED=false`, read [references/state-format.md](./references/state-f
 
 When `INITIALIZED=true`, load any of `COMPETENCIES_FILE`, `GRAPH_FILE`, and `KNOWLEDGE_FILE` not yet in context.
 
-When `REPO_DRIFT` is `behind`, `diverged`, or `unreachable`, review `REPO_DIFF_STAT` or inspect the changed areas. Update `reconciled_head`, `branch`, and `updated_at` in `GRAPH_FILE`. Revise subsystems in `GRAPH_FILE` or prune outdated notes in `KNOWLEDGE_FILE` only if architecture or tracked assumptions shifted. Stay silent in chat about unrelated repo drift or no-ops.
+When `REPO_DRIFT` is `changed`, review `REPO_DIFF_STAT` or inspect the changed areas. Update `reconciled_head`, `branch`, and `updated_at` in `GRAPH_FILE`. Revise subsystems in `GRAPH_FILE` or prune outdated notes in `KNOWLEDGE_FILE` only if architecture or tracked assumptions shifted. Stay silent in chat about unrelated repo drift or no-ops.
 
-When `THREAD_DRIFT` is `behind`, `diverged`, or `unreachable`, check whether `THREAD_DIFF_STAT` touches files or concepts from earlier in this thread. If so, open your reply with a brief note listing updated `file:line` references and any invalidated assumptions. If the thread context is obsolete, suggest starting a fresh thread. If nothing relevant changed, stay silent.
+When `THREAD_DRIFT` is `changed`, check whether `THREAD_DIFF_STAT` touches files or concepts from earlier in this thread. If so, open your reply with a brief note listing updated `file:line` references and any invalidated assumptions. If the thread context is obsolete, suggest starting a fresh thread. If nothing relevant changed, stay silent.
 
 When `DIRTY=true` and dirty files touch the user's topic, inspect the live working tree and `git diff` so your explanation matches current code. Never advance `reconciled_head` past committed `HEAD`.
 
