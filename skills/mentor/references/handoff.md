@@ -1,6 +1,6 @@
 # Implementation Handoff Guide
 
-The LSN mentor never edits target files directly. When a learning or design conversation yields a concrete change worth building, hand implementation off cleanly to a coding harness. Load the active file in `references/harnesses/` and pass the self-contained specification prompt directly to a fresh, write-capable coding subagent. Summarize the proposed changes in chat and confirm before delegating unless the user already asked to implement. Do not print a fenced specification prompt in chat when delegating to a subagent unless requested. Fall back to a fenced `markdown` code block in chat when no coding subagent exists or the user requests a copy-paste prompt.
+The Mentor skill never edits target files directly. When a learning or design conversation yields a concrete change worth building, hand implementation off cleanly to a coding harness. Load the active file in `references/harnesses/` and pass the self-contained specification prompt directly to a fresh, write-capable coding subagent. Summarize the proposed changes in chat and confirm before delegating unless the user already asked to implement. Do not print a fenced specification prompt in chat when delegating to a subagent unless requested. Fall back to a fenced `markdown` code block in chat when no coding subagent exists or the user requests a copy-paste prompt.
 
 ```markdown
 ## Goal

@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# LSN state helper: deterministic repo-key resolution, lazy reconciliation
+# Mentor state helper: deterministic repo-key resolution, lazy reconciliation
 # drift detection (repo-level and thread-level), initialization, and safe
-# auto-commits inside $LSN_HOME (never mutating the target repository).
+# auto-commits inside $MENTOR_HOME (never mutating the target repository).
 
-LSN_HOME="${LSN_HOME:-$HOME/.lsn}"
+MENTOR_HOME="${MENTOR_HOME:-$HOME/.mentor}"
 TARGET_DIR=""
 
 usage() {
   cat <<'EOF' >&2
 Usage:
-  lsn-state.sh [--repo <path>] status [thread-head]
-  lsn-state.sh [--repo <path>] init
-  lsn-state.sh [--repo <path>] commit [message]
+  mentor-state.sh [--repo <path>] status [thread-head]
+  mentor-state.sh [--repo <path>] init
+  mentor-state.sh [--repo <path>] commit [message]
 
 Environment:
-  LSN_HOME   Override state directory (default: ~/.lsn)
+  MENTOR_HOME   Override state directory (default: ~/.mentor)
 EOF
   exit 2
 }
@@ -107,8 +107,8 @@ resolve_repo_identity() {
     fi
   fi
 
-  REPO_DIR="$LSN_HOME/repos/$REPO_KEY"
-  COMPETENCIES_FILE="$LSN_HOME/competencies.md"
+  REPO_DIR="$MENTOR_HOME/repos/$REPO_KEY"
+  COMPETENCIES_FILE="$MENTOR_HOME/competencies.md"
   GRAPH_FILE="$REPO_DIR/graph.md"
   KNOWLEDGE_FILE="$REPO_DIR/knowledge.md"
 }
@@ -194,7 +194,7 @@ cmd_status() {
     reconciled_head="$(read_frontmatter_field "$GRAPH_FILE" "reconciled_head")"
   fi
 
-  echo "LSN_HOME=$LSN_HOME"
+  echo "MENTOR_HOME=$MENTOR_HOME"
   echo "COMPETENCIES_FILE=$COMPETENCIES_FILE"
   echo "REPO_NAME=$REPO_NAME"
   echo "REPO_KEY=$REPO_KEY"
@@ -232,8 +232,8 @@ cmd_init() {
   resolve_repo_identity
   mkdir -p "$REPO_DIR"
 
-  if [ ! -d "$LSN_HOME/.git" ]; then
-    git -C "$LSN_HOME" init -q
+  if [ ! -d "$MENTOR_HOME/.git" ]; then
+    git -C "$MENTOR_HOME" init -q
   fi
 
   if [ ! -f "$COMPETENCIES_FILE" ]; then
@@ -256,7 +256,7 @@ Learning Goals:
 EOF
   fi
 
-  echo "LSN_HOME=$LSN_HOME"
+  echo "MENTOR_HOME=$MENTOR_HOME"
   echo "REPO_KEY=$REPO_KEY"
   echo "REPO_DIR=$REPO_DIR"
   echo "COMPETENCIES_FILE=$COMPETENCIES_FILE"
@@ -265,31 +265,31 @@ EOF
 }
 
 cmd_commit() {
-  local message="${1:-lsn: update learning state}"
+  local message="${1:-mentor: update learning state}"
 
-  if [ ! -d "$LSN_HOME/.git" ]; then
-    echo "LSN_COMMIT=skipped_not_git_repo"
+  if [ ! -d "$MENTOR_HOME/.git" ]; then
+    echo "MENTOR_COMMIT=skipped_not_git_repo"
     return 0
   fi
 
-  if [ -z "$(git -C "$LSN_HOME" status --porcelain 2>/dev/null)" ]; then
-    echo "LSN_COMMIT=noop"
+  if [ -z "$(git -C "$MENTOR_HOME" status --porcelain 2>/dev/null)" ]; then
+    echo "MENTOR_COMMIT=noop"
     return 0
   fi
 
-  git -C "$LSN_HOME" add -A
+  git -C "$MENTOR_HOME" add -A
 
   local git_args=()
-  if ! git -C "$LSN_HOME" config user.name >/dev/null 2>&1; then
-    git_args+=(-c user.name="LSN")
+  if ! git -C "$MENTOR_HOME" config user.name >/dev/null 2>&1; then
+    git_args+=(-c user.name="Mentor")
   fi
-  if ! git -C "$LSN_HOME" config user.email >/dev/null 2>&1; then
-    git_args+=(-c user.email="lsn@local")
+  if ! git -C "$MENTOR_HOME" config user.email >/dev/null 2>&1; then
+    git_args+=(-c user.email="mentor@local")
   fi
 
-  git -C "$LSN_HOME" "${git_args[@]}" commit -q -m "$message"
-  echo "LSN_COMMIT=committed"
-  echo "LSN_COMMIT_SHA=$(git -C "$LSN_HOME" rev-parse --short HEAD)"
+  git -C "$MENTOR_HOME" "${git_args[@]}" commit -q -m "$message"
+  echo "MENTOR_COMMIT=committed"
+  echo "MENTOR_COMMIT_SHA=$(git -C "$MENTOR_HOME" rev-parse --short HEAD)"
 }
 
 case "$CMD" in

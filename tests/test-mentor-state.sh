@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-STATE_SH="$ROOT_DIR/skills/lsn/scripts/lsn-state.sh"
+STATE_SH="$ROOT_DIR/skills/mentor/scripts/mentor-state.sh"
 INSTALL_SH="$ROOT_DIR/install.sh"
 
 TMP_BASE="$(mktemp -d)"
@@ -56,7 +56,7 @@ make_git_repo() {
   git -C "$dir" config user.email "test@example.com"
 }
 
-export LSN_HOME="$TMP_BASE/lsn-home"
+export MENTOR_HOME="$TMP_BASE/mentor-home"
 
 # 1. Local-only repo + worktree parity + subdirectory parity
 REPO_LOCAL="$TMP_BASE/MyLocalApp"
@@ -104,7 +104,7 @@ INIT_OUT="$("$STATE_SH" --repo "$REPO_LOCAL" init)"
 GRAPH_FILE="$(field "$INIT_OUT" GRAPH_FILE)"
 COMP_FILE="$(field "$INIT_OUT" COMPETENCIES_FILE)"
 
-[ -d "$LSN_HOME/.git" ] && assert_eq "init creates LSN_HOME git repo" "yes" "yes" || assert_eq "init creates LSN_HOME git repo" "no" "yes"
+[ -d "$MENTOR_HOME/.git" ] && assert_eq "init creates MENTOR_HOME git repo" "yes" "yes" || assert_eq "init creates MENTOR_HOME git repo" "no" "yes"
 [ -f "$COMP_FILE" ] && assert_eq "init creates competencies.md" "yes" "yes" || assert_eq "init creates competencies.md" "no" "yes"
 
 cat > "$GRAPH_FILE" <<EOF
@@ -120,12 +120,12 @@ updated_at: 2026-12-02
 # MyLocalApp — Repository Graph
 EOF
 
-COMMIT_OUT="$("$STATE_SH" --repo "$REPO_LOCAL" commit "lsn(MyLocalApp): bootstrap graph")"
-assert_eq "lsn commit succeeds" "$(field "$COMMIT_OUT" LSN_COMMIT)" "committed"
+COMMIT_OUT="$("$STATE_SH" --repo "$REPO_LOCAL" commit "mentor(MyLocalApp): bootstrap graph")"
+assert_eq "mentor commit succeeds" "$(field "$COMMIT_OUT" MENTOR_COMMIT)" "committed"
 assert_eq "target repo stays completely clean" "$(git -C "$REPO_LOCAL" status --porcelain)" ""
 
 COMMIT_NOOP="$("$STATE_SH" --repo "$REPO_LOCAL" commit "noop")"
-assert_eq "second lsn commit is noop" "$(field "$COMMIT_NOOP" LSN_COMMIT)" "noop"
+assert_eq "second mentor commit is noop" "$(field "$COMMIT_NOOP" MENTOR_COMMIT)" "noop"
 
 OUT_CLEAN="$("$STATE_SH" --repo "$REPO_LOCAL" status "$C1_SHORT")"
 assert_eq "initialized=true after graph seeded" "$(field "$OUT_CLEAN" INITIALIZED)" "true"
@@ -179,34 +179,34 @@ fi
 # 8. Installer test in isolated HOME
 FAKE_HOME="$TMP_BASE/fake-home"
 mkdir -p "$FAKE_HOME/.agents" "$FAKE_HOME/.claude" "$FAKE_HOME/.codex" "$FAKE_HOME/.gemini" "$FAKE_HOME/.config/opencode" "$FAKE_HOME/.pi" "$FAKE_HOME/.cursor"
-INST_OUT="$(HOME="$FAKE_HOME" LSN_HOME="$FAKE_HOME/.lsn" "$INSTALL_SH" --init-home)"
-assert_contains "installs to .agents" "$INST_OUT" "$FAKE_HOME/.agents/skills/lsn"
-assert_contains "installs to .claude" "$INST_OUT" "$FAKE_HOME/.claude/skills/lsn"
-assert_contains "installs to .codex" "$INST_OUT" "$FAKE_HOME/.codex/skills/lsn"
-assert_contains "installs to .gemini/config" "$INST_OUT" "$FAKE_HOME/.gemini/config/skills/lsn"
-assert_contains "installs to .config/opencode" "$INST_OUT" "$FAKE_HOME/.config/opencode/skills/lsn"
-assert_contains "installs to .pi/agent" "$INST_OUT" "$FAKE_HOME/.pi/agent/skills/lsn"
-assert_contains "installs to .cursor" "$INST_OUT" "$FAKE_HOME/.cursor/skills/lsn"
-[ -L "$FAKE_HOME/.gemini/config/skills/lsn" ] && assert_eq "symlink created for Antigravity" "yes" "yes" || assert_eq "symlink created for Antigravity" "no" "yes"
-[ -L "$FAKE_HOME/.config/opencode/skills/lsn" ] && assert_eq "symlink created for OpenCode" "yes" "yes" || assert_eq "symlink created for OpenCode" "no" "yes"
-[ -L "$FAKE_HOME/.pi/agent/skills/lsn" ] && assert_eq "symlink created for Pi" "yes" "yes" || assert_eq "symlink created for Pi" "no" "yes"
-[ -L "$FAKE_HOME/.cursor/skills/lsn" ] && assert_eq "symlink created for Cursor" "yes" "yes" || assert_eq "symlink created for Cursor" "no" "yes"
-[ -d "$FAKE_HOME/.lsn/.git" ] && assert_eq "--init-home creates ~/.lsn git repo" "yes" "yes" || assert_eq "--init-home creates ~/.lsn git repo" "no" "yes"
+INST_OUT="$(HOME="$FAKE_HOME" MENTOR_HOME="$FAKE_HOME/.mentor" "$INSTALL_SH" --init-home)"
+assert_contains "installs to .agents" "$INST_OUT" "$FAKE_HOME/.agents/skills/mentor"
+assert_contains "installs to .claude" "$INST_OUT" "$FAKE_HOME/.claude/skills/mentor"
+assert_contains "installs to .codex" "$INST_OUT" "$FAKE_HOME/.codex/skills/mentor"
+assert_contains "installs to .gemini/config" "$INST_OUT" "$FAKE_HOME/.gemini/config/skills/mentor"
+assert_contains "installs to .config/opencode" "$INST_OUT" "$FAKE_HOME/.config/opencode/skills/mentor"
+assert_contains "installs to .pi/agent" "$INST_OUT" "$FAKE_HOME/.pi/agent/skills/mentor"
+assert_contains "installs to .cursor" "$INST_OUT" "$FAKE_HOME/.cursor/skills/mentor"
+[ -L "$FAKE_HOME/.gemini/config/skills/mentor" ] && assert_eq "symlink created for Antigravity" "yes" "yes" || assert_eq "symlink created for Antigravity" "no" "yes"
+[ -L "$FAKE_HOME/.config/opencode/skills/mentor" ] && assert_eq "symlink created for OpenCode" "yes" "yes" || assert_eq "symlink created for OpenCode" "no" "yes"
+[ -L "$FAKE_HOME/.pi/agent/skills/mentor" ] && assert_eq "symlink created for Pi" "yes" "yes" || assert_eq "symlink created for Pi" "no" "yes"
+[ -L "$FAKE_HOME/.cursor/skills/mentor" ] && assert_eq "symlink created for Cursor" "yes" "yes" || assert_eq "symlink created for Cursor" "no" "yes"
+[ -d "$FAKE_HOME/.mentor/.git" ] && assert_eq "--init-home creates ~/.mentor git repo" "yes" "yes" || assert_eq "--init-home creates ~/.mentor git repo" "no" "yes"
 
 # Idempotent second install
-INST_OUT_2="$(HOME="$FAKE_HOME" LSN_HOME="$FAKE_HOME/.lsn" "$INSTALL_SH")"
+INST_OUT_2="$(HOME="$FAKE_HOME" MENTOR_HOME="$FAKE_HOME/.mentor" "$INSTALL_SH")"
 assert_contains "re-install is idempotent" "$INST_OUT_2" "Already linked:"
-assert_contains "opencode re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.config/opencode/skills/lsn"
-assert_contains "pi re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.pi/agent/skills/lsn"
-assert_contains "cursor re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.cursor/skills/lsn"
+assert_contains "opencode re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.config/opencode/skills/mentor"
+assert_contains "pi re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.pi/agent/skills/mentor"
+assert_contains "cursor re-install is idempotent" "$INST_OUT_2" "Already linked: $FAKE_HOME/.cursor/skills/mentor"
 
 # Clean uninstall
-UNINST_OUT="$(HOME="$FAKE_HOME" LSN_HOME="$FAKE_HOME/.lsn" "$INSTALL_SH" --uninstall)"
+UNINST_OUT="$(HOME="$FAKE_HOME" MENTOR_HOME="$FAKE_HOME/.mentor" "$INSTALL_SH" --uninstall)"
 assert_contains "uninstall removes symlink" "$UNINST_OUT" "Removed:"
-[ ! -L "$FAKE_HOME/.agents/skills/lsn" ] && [ ! -e "$FAKE_HOME/.agents/skills/lsn" ] && assert_eq "agents symlink removed" "yes" "yes" || assert_eq "agents symlink removed" "no" "yes"
-[ ! -L "$FAKE_HOME/.config/opencode/skills/lsn" ] && [ ! -e "$FAKE_HOME/.config/opencode/skills/lsn" ] && assert_eq "opencode symlink removed" "yes" "yes" || assert_eq "opencode symlink removed" "no" "yes"
-[ ! -L "$FAKE_HOME/.pi/agent/skills/lsn" ] && [ ! -e "$FAKE_HOME/.pi/agent/skills/lsn" ] && assert_eq "pi symlink removed" "yes" "yes" || assert_eq "pi symlink removed" "no" "yes"
-[ ! -L "$FAKE_HOME/.cursor/skills/lsn" ] && [ ! -e "$FAKE_HOME/.cursor/skills/lsn" ] && assert_eq "cursor symlink removed" "yes" "yes" || assert_eq "cursor symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.agents/skills/mentor" ] && [ ! -e "$FAKE_HOME/.agents/skills/mentor" ] && assert_eq "agents symlink removed" "yes" "yes" || assert_eq "agents symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.config/opencode/skills/mentor" ] && [ ! -e "$FAKE_HOME/.config/opencode/skills/mentor" ] && assert_eq "opencode symlink removed" "yes" "yes" || assert_eq "opencode symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.pi/agent/skills/mentor" ] && [ ! -e "$FAKE_HOME/.pi/agent/skills/mentor" ] && assert_eq "pi symlink removed" "yes" "yes" || assert_eq "pi symlink removed" "no" "yes"
+[ ! -L "$FAKE_HOME/.cursor/skills/mentor" ] && [ ! -e "$FAKE_HOME/.cursor/skills/mentor" ] && assert_eq "cursor symlink removed" "yes" "yes" || assert_eq "cursor symlink removed" "no" "yes"
 
 echo ""
 echo "Summary: $PASS passed, $FAIL failed"

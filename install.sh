@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install or uninstall the global LSN skill across detected AI coding harnesses
-# using symlinks pointing back to this repository's skills/lsn directory.
+# Install or uninstall the global Mentor skill across detected AI coding harnesses
+# using symlinks pointing back to this repository's skills/mentor directory.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-SKILL_NAME="lsn"
+SKILL_NAME="mentor"
 SKILL_SRC="$SCRIPT_DIR/skills/$SKILL_NAME"
-LSN_HOME="${LSN_HOME:-$HOME/.lsn}"
+MENTOR_HOME="${MENTOR_HOME:-$HOME/.mentor}"
 
 UNINSTALL="false"
 INIT_HOME="false"
@@ -21,10 +21,10 @@ Usage: ./install.sh [options]
 Options:
   --target <dir>   Install/uninstall into a specific skills directory (repeatable).
                    If omitted, auto-detects installed harness roots under $HOME.
-  --init-home      Also initialize $LSN_HOME (default: ~/.lsn) as a Git repo with
+  --init-home      Also initialize $MENTOR_HOME (default: ~/.mentor) as a Git repo with
                    a starter competencies.md file.
-  --force          Replace an existing lsn symlink pointing elsewhere.
-  --uninstall      Remove installed lsn symlinks pointing to this repository.
+  --force          Replace an existing mentor symlink pointing elsewhere.
+  --uninstall      Remove installed mentor symlinks pointing to this repository.
   -h, --help       Show this help message.
 
 Detected harness directories (when parent root exists):
@@ -98,16 +98,16 @@ discover_targets() {
   printf '%s\n' "${found[@]}"
 }
 
-init_lsn_home() {
-  mkdir -p "$LSN_HOME/repos"
-  if [ ! -d "$LSN_HOME/.git" ]; then
-    git -C "$LSN_HOME" init -q
-    echo "Initialized Git repo at $LSN_HOME"
+init_mentor_home() {
+  mkdir -p "$MENTOR_HOME/repos"
+  if [ ! -d "$MENTOR_HOME/.git" ]; then
+    git -C "$MENTOR_HOME" init -q
+    echo "Initialized Git repo at $MENTOR_HOME"
   fi
-  if [ ! -f "$LSN_HOME/competencies.md" ]; then
+  if [ ! -f "$MENTOR_HOME/competencies.md" ]; then
     local today
     today="$(date -u +%Y-%m-%d)"
-    cat > "$LSN_HOME/competencies.md" <<EOF
+    cat > "$MENTOR_HOME/competencies.md" <<EOF
 ---
 updated_at: $today
 ---
@@ -122,7 +122,7 @@ Developing:
 
 Learning Goals:
 EOF
-    echo "Created $LSN_HOME/competencies.md"
+    echo "Created $MENTOR_HOME/competencies.md"
   fi
 }
 
@@ -188,7 +188,7 @@ for dir in "${TARGETS[@]}"; do
 done
 
 if [ "$UNINSTALL" = "false" ] && [ "$INIT_HOME" = "true" ]; then
-  init_lsn_home
+  init_mentor_home
 fi
 
 exit "$status"
