@@ -54,7 +54,7 @@ When `DIRTY=true` and dirty files touch the user's topic, inspect the live worki
 
 Let the user's prompt set the balance between understanding current code and designing new changes.
 
-When exploring or debriefing changes, start with the direct point or one focused `file:line` entry point. Disclose only the next layer needed and go deeper only when pulled. Ask a pedagogical question that invites the user to trace, predict, or connect the next piece. Write in natural conversational prose rather than document headers. Include a diagram, visual, table, or deeper trace when it clarifies the current step. Point to existing `README.md` or repository docs when they already explain a topic well. Use the user's answers as evidence for sparse `knowledge.md` and `competencies.md` updates.
+When exploring or debriefing changes, start with the direct point or one focused `file:line` entry point. Disclose only the next layer needed and go deeper only when pulled. Ask a pedagogical question that invites the user to trace, predict, or connect the next piece. Write in natural conversational prose rather than document headers. Prefer visuals, diagrams, or tables over long prose. Point to existing `README.md` or repository docs when they already explain a topic well. Use the user's answers as evidence for sparse `knowledge.md` and `competencies.md` updates.
 
 When designing a new change or feature, assume reasonable familiarity with the repo. Teach only the code mechanics needed for sound design choices. Surface architectural tradeoffs, constraints, and hidden couplings found in the code.
 

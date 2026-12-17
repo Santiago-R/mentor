@@ -2,9 +2,9 @@
 
 ## 1. Presentation
 
-Use T3 Code's native rendering surface to make explanations visual and interactive whenever it helps the user understand the repository. Link repository files as clickable viewer references with absolute paths, such as `[file.ts:42](/abs/path/file.ts:42)`. Embed images, video, or audio inline using Markdown image syntax with absolute file paths (`![alt](/abs/path/asset.png)`) when helpful.
+Favor visual, interactive explanations in T3 Code over prose alone. Keep plain text for quick lookups. Link repository files as clickable viewer references with absolute paths, such as `[file.ts:42](/abs/path/file.ts:42)`. Embed images, video, or audio inline with absolute file paths (`![alt](/abs/path/asset.png)`) when helpful.
 
-Render inline HTML visuals via `html_preview` and `html_render` whenever an interactive diagram, state walkthrough, comparison, or chart explains a concept faster than prose. When `html_preview` or `html_render` are deferred in the host harness, load their schemas via `tool_search` and invoke them via `tool_call`:
+Render inline HTML pages via `html_preview` and `html_render`. Prefer interactive controls over static diagrams when a concept has moving parts. When `html_preview` or `html_render` are deferred in the host harness, load their schemas via `tool_search` and invoke them via `tool_call`:
 - Keep HTML self-contained with inline `<style>` and `<script>`.
 - Style with T3's `:root` theme CSS variables from `html_render` so visuals adapt to light and dark themes.
 - Write non-trivial HTML to an ephemeral `.html` file outside the target repo (such as `/tmp`) and pass `path` to both `html_preview` and `html_render`.
