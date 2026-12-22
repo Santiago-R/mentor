@@ -9,7 +9,7 @@ Render inline HTML pages via `html_preview` and `html_render`. Prefer interactiv
 - Style with T3's `:root` theme CSS variables from `html_render` so visuals adapt to light and dark themes.
 - Write non-trivial HTML to an ephemeral `.html` file outside the target repo (such as `/tmp`) and pass `path` to both `html_preview` and `html_render`.
 - Inspect the `html_preview` PNG and `contentHeight` to verify layout and readability before calling `html_render`.
-- Omit filler narration around rendered pages so the visual carries the explanation.
+- Interleave short `<p>` prose with small, focused visuals directly inside the HTML page instead of stacking one large dashboard above a block of markdown. Keep the markdown reply below to clickable file links or a short follow-up question.
 
 Suggest opening T3's shared browser (`preview_status`, `preview_open` with `target: { kind: "environment-port", port }`, `preview_navigate`, `preview_snapshot`) whenever inspecting a live web app helps. Open or navigate it directly when exploring or demonstrating a running app with the user so you both inspect live UI state alongside the code.
 
