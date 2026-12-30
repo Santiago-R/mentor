@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local Lesson Workspace server for Mentor.
+"""Read-only local Lesson Workspace server.
 
 Serves an interactive lesson canvas alongside synced, syntax-highlighted
 repository files over localhost (127.0.0.1) using Python 3 stdlib only.
@@ -72,31 +72,38 @@ class WorkspaceServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+def user_css_path() -> Path:
+    mentor_home = Path(os.environ.get("MENTOR_HOME") or Path.home() / ".mentor")
+    return mentor_home / "lesson.css"
+
+
 def make_handler(repo_root: Path, lesson_file: Path) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-        def send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
-            body = json.dumps(payload).encode("utf-8")
+        def send_bytes(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
+        def send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
+            self.send_bytes(json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8", status)
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path in STATIC_ASSETS:
                 filename, content_type = STATIC_ASSETS[parsed.path]
-                body = (ASSETS_DIR / filename).read_bytes()
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self.send_bytes((ASSETS_DIR / filename).read_bytes(), content_type)
+                return
+
+            if parsed.path == "/user.css":
+                css_file = user_css_path()
+                body = css_file.read_bytes() if css_file.is_file() else b""
+                self.send_bytes(body, "text/css; charset=utf-8")
                 return
 
             if parsed.path == "/api/lesson":
@@ -160,8 +167,8 @@ def make_handler(repo_root: Path, lesson_file: Path) -> type[BaseHTTPRequestHand
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="mentor-workspace.py",
-        description="Serve a read-only local Mentor Lesson Workspace over 127.0.0.1.",
+        prog="lesson-workspace.py",
+        description="Serve a read-only local Lesson Workspace over 127.0.0.1.",
     )
     parser.add_argument("--repo", required=True, metavar="PATH", help="Target repository root")
     parser.add_argument("--lesson-file", required=True, metavar="PATH", help="Lesson JSON file path")
@@ -183,8 +190,8 @@ def main(argv: list[str] | None = None) -> None:
     server = WorkspaceServer(("127.0.0.1", args.port), make_handler(repo_root, lesson_file))
     port = server.server_address[1]
 
-    print(f"MENTOR_WORKSPACE_PORT={port}", flush=True)
-    print(f"MENTOR_WORKSPACE_URL=http://127.0.0.1:{port}/", flush=True)
+    print(f"LESSON_WORKSPACE_PORT={port}", flush=True)
+    print(f"LESSON_WORKSPACE_URL=http://127.0.0.1:{port}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

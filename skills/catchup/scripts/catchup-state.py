@@ -198,8 +198,8 @@ def cmd_commit(mentor_home: Path, message: str) -> None:
 
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
-        prog="mentor-state.py",
-        description="Manage mentor learning state (override location with MENTOR_HOME, default ~/.mentor).",
+        prog="catchup-state.py",
+        description="Manage repository drift and learning state (override location with MENTOR_HOME, default ~/.mentor).",
     )
     parser.add_argument("--repo", dest="target_dir", metavar="PATH", help="Target Git repository path")
     sub = parser.add_subparsers(dest="command", required=True)

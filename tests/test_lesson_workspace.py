@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Behavioral unittest suite for mentor-workspace.py."""
+"""Behavioral unittest suite for lesson-workspace.py."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-WORKSPACE_PY = ROOT_DIR / "skills" / "mentor" / "scripts" / "mentor-workspace.py"
+WORKSPACE_PY = ROOT_DIR / "skills" / "lesson" / "scripts" / "lesson-workspace.py"
 
 
 class MentorWorkspaceTestCase(unittest.TestCase):
@@ -60,6 +61,8 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         }
         self.lesson_file.write_text(json.dumps(self.initial_lesson), encoding="utf-8")
 
+        self.mentor_home = self.tmp / "mentor-home"
+        self.mentor_home.mkdir()
         self.proc = subprocess.Popen(
             [
                 sys.executable,
@@ -71,6 +74,7 @@ class MentorWorkspaceTestCase(unittest.TestCase):
                 "--port",
                 "0",
             ],
+            env={**os.environ, "MENTOR_HOME": str(self.mentor_home)},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -81,9 +85,9 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         assert self.proc.stdout is not None
         port_line = self.proc.stdout.readline().strip()
         url_line = self.proc.stdout.readline().strip()
-        self.assertTrue(port_line.startswith("MENTOR_WORKSPACE_PORT="), f"unexpected stdout: {port_line!r}")
+        self.assertTrue(port_line.startswith("LESSON_WORKSPACE_PORT="), f"unexpected stdout: {port_line!r}")
         self.port = int(port_line.split("=", 1)[1])
-        self.assertEqual(url_line, f"MENTOR_WORKSPACE_URL=http://127.0.0.1:{self.port}/")
+        self.assertEqual(url_line, f"LESSON_WORKSPACE_URL=http://127.0.0.1:{self.port}/")
         self.base_url = f"http://127.0.0.1:{self.port}"
 
     def _stop_server(self) -> None:
@@ -108,8 +112,9 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         with urlopen(f"{self.base_url}/", timeout=3) as resp:
             self.assertEqual(resp.status, 200)
             html = resp.read().decode("utf-8")
-            self.assertIn("Mentor Lesson Workspace", html)
+            self.assertIn("<title>Lesson</title>", html)
             self.assertIn("/style.css", html)
+            self.assertIn("/user.css", html)
             self.assertIn("highlight.min.js", html)
             self.assertIn("/app.js", html)
 
@@ -117,6 +122,16 @@ class MentorWorkspaceTestCase(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertIn("text/css", resp.headers.get("Content-Type", ""))
             self.assertIn("--accent", resp.read().decode("utf-8"))
+
+        with urlopen(f"{self.base_url}/user.css", timeout=3) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/css", resp.headers.get("Content-Type", ""))
+            self.assertEqual(resp.read().decode("utf-8"), "")
+
+        (self.mentor_home / "lesson.css").write_text(":root { --radius: 2px; }\n", encoding="utf-8")
+        with urlopen(f"{self.base_url}/user.css", timeout=3) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("--radius: 2px;", resp.read().decode("utf-8"))
 
         with urlopen(f"{self.base_url}/app.js", timeout=3) as resp:
             self.assertEqual(resp.status, 200)

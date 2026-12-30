@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral unittest suite for mentor-state.py and install.py."""
+"""Behavioral unittest suite for catchup-state.py and install.py."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-STATE_PY = ROOT_DIR / "skills" / "mentor" / "scripts" / "mentor-state.py"
+STATE_PY = ROOT_DIR / "skills" / "catchup" / "scripts" / "catchup-state.py"
 INSTALL_PY = ROOT_DIR / "install.py"
 
 
@@ -155,11 +155,12 @@ class MentorTestCase(unittest.TestCase):
         for rel in (".agents", ".claude", ".codex", ".gemini", ".config/opencode", ".pi", ".cursor"):
             (fake_home / rel).mkdir(parents=True, exist_ok=True)
         links = [
-            fake_home / p / "mentor"
+            fake_home / p / skill
             for p in (
                 ".agents/skills", ".claude/skills", ".codex/skills", ".gemini/config/skills",
                 ".config/opencode/skills", ".pi/agent/skills", ".cursor/skills",
             )
+            for skill in ("catchup", "lesson", "mentor")
         ]
 
         out = self.install(fake_home, "--init-home")
@@ -177,6 +178,12 @@ class MentorTestCase(unittest.TestCase):
         self.assertIn("Removed:", out3)
         for link in links:
             self.assertFalse(link.is_symlink() or link.exists(), f"expected removed at {link}")
+
+        custom_target = self.tmp / "custom-skills"
+        self.install(fake_home, "--target", str(custom_target), "--skill", "lesson")
+        self.assertTrue((custom_target / "lesson").is_symlink())
+        self.assertFalse((custom_target / "mentor").exists())
+        self.assertFalse((custom_target / "catchup").exists())
 
 
 if __name__ == "__main__":

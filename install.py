@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or uninstall the global Mentor skill via symlinks to skills/mentor."""
+"""Install or uninstall the global Mentor skills (/lesson, /catchup, /mentor) via symlinks."""
 
 from __future__ import annotations
 
@@ -11,9 +11,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SKILL_NAME = "mentor"
-SKILL_SRC = Path(__file__).resolve().parent / "skills" / SKILL_NAME
-STATE_SCRIPT = SKILL_SRC / "scripts" / "mentor-state.py"
+SKILLS_ROOT = Path(__file__).resolve().parent / "skills"
+STATE_SCRIPT = SKILLS_ROOT / "catchup" / "scripts" / "catchup-state.py"
 
 HARNESSES = (
     (".agents", ".agents/skills"),
@@ -31,6 +30,17 @@ def discover_targets(custom: list[str], home: Path) -> list[Path]:
     if custom:
         return [Path(t) for t in custom]
     return [home / dst for probe, dst in HARNESSES if (home / probe).is_dir()] or [home / ".agents/skills"]
+
+
+def discover_skills(selected: list[str]) -> list[Path]:
+    available = {p.name: p for p in sorted(SKILLS_ROOT.iterdir()) if p.is_dir() and (p / "SKILL.md").is_file()}
+    if not selected:
+        return list(available.values())
+    missing = [name for name in selected if name not in available]
+    if missing:
+        print(f"Error: unknown skill(s): {', '.join(missing)} (available: {', '.join(available)})", file=sys.stderr)
+        sys.exit(1)
+    return [available[name] for name in selected]
 
 
 def init_mentor_home(mentor_home: Path) -> None:
@@ -60,7 +70,7 @@ def remove_link(dest: Path) -> None:
 
 
 def install_one(target_dir: Path, src: Path, force: bool) -> bool:
-    dest = target_dir / SKILL_NAME
+    dest = target_dir / src.name
     target_dir.mkdir(parents=True, exist_ok=True)
     existing = read_link(dest)
     if existing is not None:
@@ -85,7 +95,7 @@ def install_one(target_dir: Path, src: Path, force: bool) -> bool:
 
 
 def uninstall_one(target_dir: Path, src: Path, force: bool) -> bool:
-    dest = target_dir / SKILL_NAME
+    dest = target_dir / src.name
     existing = read_link(dest)
     if existing is not None:
         if points_to_src(existing, src) or force:
@@ -104,19 +114,22 @@ def main(argv: list[str]) -> int:
     epilog = "Detected harnesses: " + ", ".join(f"~/{dst}" for _, dst in HARNESSES)
     parser = argparse.ArgumentParser(prog="install.py", description=__doc__, epilog=epilog)
     parser.add_argument("--target", dest="targets", action="append", default=[], metavar="DIR", help="Install/uninstall into a specific skills directory (repeatable).")
+    parser.add_argument("--skill", dest="skills", action="append", default=[], metavar="NAME", help="Install/uninstall specific skill(s) only (repeatable; default: all).")
     parser.add_argument("--init-home", action="store_true", help="Initialize $MENTOR_HOME (default: ~/.mentor) as a Git repo with competencies.md.")
-    parser.add_argument("--force", action="store_true", help="Replace an existing mentor symlink pointing elsewhere.")
-    parser.add_argument("--uninstall", action="store_true", help="Remove installed mentor symlinks pointing to this repository.")
+    parser.add_argument("--force", action="store_true", help="Replace an existing skill symlink pointing elsewhere.")
+    parser.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
     args = parser.parse_args(argv)
 
-    if not (SKILL_SRC / "SKILL.md").is_file():
-        print(f"Error: skill source not found at {SKILL_SRC / 'SKILL.md'}", file=sys.stderr)
+    skill_srcs = discover_skills(args.skills)
+    if not skill_srcs:
+        print(f"Error: no skills found under {SKILLS_ROOT}", file=sys.stderr)
         return 1
 
     home = Path.home()
     mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor")
     action = uninstall_one if args.uninstall else install_one
-    ok = all([action(t, SKILL_SRC, args.force) for t in discover_targets(args.targets, home)])
+    targets = discover_targets(args.targets, home)
+    ok = all([action(target, src, args.force) for target in targets for src in skill_srcs])
     if not args.uninstall and args.init_home:
         init_mentor_home(mentor_home)
     return 0 if ok else 1

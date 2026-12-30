@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Mentor Lesson Workspace</title>
+<title>Lesson</title>
 <link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="/user.css" />
 </head>
 <body>
   <div class="workspace">
@@ -12,7 +13,7 @@
       <header class="lesson-head">
         <div class="lesson-kicker">
           <span class="live-dot"></span>
-          <span>Mentor Lesson Workspace</span>
+          <span id="lesson-kicker">Lesson</span>
           <span class="repo-badge" id="repo-name"></span>
         </div>
         <h1 class="lesson-title" id="lesson-title">Loading lesson...</h1>
@@ -21,7 +22,7 @@
       <div class="lesson-scroll">
         <div class="step-tabs" id="step-tabs"></div>
         <div class="step-summary" id="step-summary" style="display:none"></div>
-        <div class="nodes-label" id="nodes-label" style="display:none">Click a concept to jump and highlight code</div>
+        <div class="nodes-label" id="nodes-label" style="display:none"></div>
         <div id="node-list"></div>
       </div>
     </section>
@@ -29,7 +30,7 @@
     <section class="code-pane">
       <div class="file-strip" id="file-strip"></div>
       <div class="code-meta">
-        <span class="code-path" id="code-path">Select a step or file</span>
+        <span class="code-path" id="code-path"></span>
         <span class="range-badge" id="range-badge" style="display:none"></span>
       </div>
       <div class="cue-strip" id="cue-strip"></div>

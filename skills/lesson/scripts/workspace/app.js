@@ -79,7 +79,8 @@ function renderFileStrip() {
   sel.setAttribute("aria-label", "All repository files");
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = `All repo files (${allFiles.length})...`;
+  const allLabel = (lesson && lesson.allFilesLabel) ? lesson.allFilesLabel : "All repo files";
+  placeholder.textContent = `${allLabel} (${allFiles.length})...`;
   sel.appendChild(placeholder);
   allFiles.forEach(p => {
     const opt = document.createElement("option");
@@ -126,7 +127,9 @@ function renderStepBody() {
   summaryEl.textContent = step.summary || "";
   summaryEl.style.display = step.summary ? "block" : "none";
   const nodes = Array.isArray(step.nodes) ? step.nodes : [];
-  labelEl.style.display = nodes.length ? "block" : "none";
+  const nodesLabel = step.nodesLabel || (lesson && lesson.nodesLabel) || "";
+  labelEl.textContent = nodesLabel;
+  labelEl.style.display = (nodes.length && nodesLabel) ? "block" : "none";
   nodes.forEach((node, idx) => {
     const btn = document.createElement("button");
     btn.className = "node-card" + (idx === activeNodeIdx ? " active" : "");
@@ -163,7 +166,7 @@ async function showCode(relPath, range, cue) {
   currentFile = data.path;
   renderFileStrip();
 
-  document.getElementById("code-path").textContent = `${data.path} (${data.lines.length} lines)`;
+  document.getElementById("code-path").textContent = `${data.path} · ${data.lines.length}`;
   const badge = document.getElementById("range-badge");
   if (range && range.length >= 2) {
     badge.textContent = range[0] === range[1] ? `L${range[0]}` : `L${range[0]}-${range[1]}`;
@@ -200,17 +203,8 @@ async function showCode(relPath, range, cue) {
       badge.textContent = `L${n}`;
       badge.style.display = "inline-block";
       cueEl.classList.remove("visible");
-      const nextParams = new URLSearchParams();
-      nextParams.set("file", currentFile);
-      nextParams.set("lines", `${n}-${n}`);
-      history.replaceState(null, "", `/?${nextParams.toString()}`);
     };
   });
-
-  const params = new URLSearchParams();
-  params.set("file", currentFile);
-  if (range && range.length >= 2) params.set("lines", `${range[0]}-${range[1]}`);
-  history.replaceState(null, "", `/?${params.toString()}`);
 
   requestAnimationFrame(() => {
     if (range && range.length >= 2) {
@@ -238,7 +232,11 @@ function selectStep(stepId) {
 function applyLesson(nextLesson) {
   lesson = nextLesson || {};
   fileCache.clear();
-  document.getElementById("lesson-title").textContent = lesson.title || "Mentor Lesson Workspace";
+  if (lesson.lang) document.documentElement.lang = lesson.lang;
+  document.title = lesson.title || "Lesson";
+  const kickerEl = document.getElementById("lesson-kicker");
+  if (kickerEl) kickerEl.textContent = lesson.kicker || "Lesson";
+  document.getElementById("lesson-title").textContent = lesson.title || "Lesson";
   document.getElementById("lesson-sub").textContent = lesson.subtitle || "";
   const steps = Array.isArray(lesson.steps) ? lesson.steps : [];
   if (steps.length > 0) {
@@ -248,6 +246,7 @@ function applyLesson(nextLesson) {
   } else {
     activeStepId = null;
     activeNodeIdx = -1;
+    document.getElementById("code-path").textContent = lesson.emptyFileLabel || "";
     renderSteps();
     renderStepBody();
     renderFileStrip();
