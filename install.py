@@ -4,15 +4,45 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
-import runpy
+import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+import tomllib
+import urllib.request
 from pathlib import Path
 
-SKILLS_ROOT = Path(__file__).resolve().parent / "skills"
+REPO_ROOT = Path(__file__).resolve().parent
+SKILLS_ROOT = REPO_ROOT / "skills"
 STATE_SCRIPT = SKILLS_ROOT / "catchup" / "scripts" / "catchup-state.py"
+VENV_DIR = REPO_ROOT / ".venv"
+VENDOR_DIR = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor"
+SKILL_DEPS: dict[str, tuple[str, ...]] = {"mentor": ("catchup", "lesson")}
+REQUIRED_IMPORTS = ("pygments", "starlette", "sse_starlette", "uvicorn", "watchfiles")
+
+VENDOR_ASSETS = (
+    (
+        "diff2html.min.css",
+        "https://cdn.jsdelivr.net/npm/diff2html@3.8.34/bundles/css/diff2html.min.css",
+        "1ef9da449d2372613223d55e863e79f90f8775be46b3772acee4eed6fb5b0d9e",
+    ),
+    (
+        "diff2html-ui.min.js",
+        "https://cdn.jsdelivr.net/npm/diff2html@3.8.34/bundles/js/diff2html-ui.min.js",
+        "7cd9a13070541b50f8d8a44259e8dc1dc31f9ad946181e9153afb2bcb4f13a91",
+    ),
+    (
+        "hljs-dark.min.css",
+        "https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github-dark.min.css",
+        "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
+    ),
+    (
+        "hljs-light.min.css",
+        "https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github.min.css",
+        "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066",
+    ),
+)
 
 HARNESSES = (
     (".agents", ".agents/skills"),
@@ -28,11 +58,11 @@ HARNESSES = (
 
 def discover_targets(custom: list[str], home: Path) -> list[Path]:
     if custom:
-        return [Path(t) for t in custom]
+        return [Path(t).expanduser() for t in custom]
     return [home / dst for probe, dst in HARNESSES if (home / probe).is_dir()] or [home / ".agents/skills"]
 
 
-def discover_skills(selected: list[str]) -> list[Path]:
+def discover_skills(selected: list[str], expand_deps: bool = True) -> list[Path]:
     available = {p.name: p for p in sorted(SKILLS_ROOT.iterdir()) if p.is_dir() and (p / "SKILL.md").is_file()}
     if not selected:
         return list(available.values())
@@ -40,33 +70,99 @@ def discover_skills(selected: list[str]) -> list[Path]:
     if missing:
         print(f"Error: unknown skill(s): {', '.join(missing)} (available: {', '.join(available)})", file=sys.stderr)
         sys.exit(1)
-    return [available[name] for name in selected]
+    ordered: list[str] = []
+    for name in selected:
+        if name not in ordered:
+            ordered.append(name)
+        if expand_deps:
+            added = [dep for dep in SKILL_DEPS.get(name, ()) if dep not in ordered]
+            missing_deps = [dep for dep in added if dep not in available]
+            if missing_deps:
+                print(f"Error: missing required sibling skill(s) for {name}: {', '.join(missing_deps)}", file=sys.stderr)
+                sys.exit(1)
+            if added:
+                print(f"Including required sibling skill(s) for {name}: {', '.join(added)}")
+                ordered.extend(added)
+    return [available[name] for name in ordered]
+
+
+def ensure_venv() -> None:
+    venv_python = VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if venv_python.is_file():
+        probe = subprocess.run(
+            [str(venv_python), "-c", f"import {', '.join(REQUIRED_IMPORTS)}"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            return
+    if shutil.which("uv"):
+        print(f"Syncing Python environment at {VENV_DIR} with uv...")
+        subprocess.run(["uv", "sync", "--project", str(REPO_ROOT), "--no-dev"], check=True)
+        return
+    print(f"Creating Python environment at {VENV_DIR} with venv/pip...")
+    subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = list(pyproject["project"]["dependencies"])
+    subprocess.run([str(venv_python), "-m", "pip", "install", "-q", *deps], check=True)
+
+
+def ensure_vendor_assets() -> None:
+    VENDOR_DIR.mkdir(parents=True, exist_ok=True)
+    for filename, url, expected_sha in VENDOR_ASSETS:
+        dest = VENDOR_DIR / filename
+        if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == expected_sha:
+            continue
+        print(f"Downloading {filename}...")
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            data = resp.read()
+        actual_sha = hashlib.sha256(data).hexdigest()
+        if actual_sha != expected_sha:
+            print(
+                f"Error: SHA-256 mismatch for {filename} (expected {expected_sha}, got {actual_sha})",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        dest.write_bytes(data)
 
 
 def init_mentor_home(mentor_home: Path) -> None:
-    (mentor_home / "repos").mkdir(parents=True, exist_ok=True)
-    if not (mentor_home / ".git").is_dir():
-        subprocess.run(["git", "-C", str(mentor_home), "init", "-q"], check=True)
-        print(f"Initialized Git repo at {mentor_home}")
-    comp_file = mentor_home / "competencies.md"
-    if not comp_file.is_file():
-        template = str(runpy.run_path(str(STATE_SCRIPT))["COMPETENCIES_TEMPLATE"])
-        comp_file.write_text(template.format(today=datetime.now(timezone.utc).strftime("%Y-%m-%d")), encoding="utf-8")
-        print(f"Created {comp_file}")
+    env = {**os.environ, "MENTOR_HOME": str(mentor_home)}
+    subprocess.run([sys.executable, str(STATE_SCRIPT), "save", "--home-only", "init mentor home"], env=env, check=True)
+
+
+def _is_win_reparse(path: Path) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x0400)
+    except OSError:
+        return False
 
 
 def read_link(path: Path) -> str | None:
-    if path.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(path)):
+    if path.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(path)) or _is_win_reparse(path):
         return os.readlink(path)
     return None
 
 
-def points_to_src(existing: str, src: Path) -> bool:
-    return existing == str(src) or (os.name == "nt" and Path(existing.removeprefix("\\\\?\\")) == src)
+def points_to_src(dest: Path, existing: str, src: Path) -> bool:
+    if existing == str(src) or (os.name == "nt" and Path(existing.removeprefix("\\\\?\\")) == src):
+        return True
+    try:
+        return (dest.parent / existing).resolve() == src.resolve()
+    except OSError:
+        return False
 
 
 def remove_link(dest: Path) -> None:
-    dest.rmdir() if (os.name == "nt" and dest.is_dir()) else dest.unlink()
+    if os.name == "nt":
+        try:
+            dest.unlink()
+        except OSError:
+            dest.rmdir()
+    else:
+        dest.unlink()
 
 
 def install_one(target_dir: Path, src: Path, force: bool) -> bool:
@@ -74,7 +170,7 @@ def install_one(target_dir: Path, src: Path, force: bool) -> bool:
     target_dir.mkdir(parents=True, exist_ok=True)
     existing = read_link(dest)
     if existing is not None:
-        if points_to_src(existing, src):
+        if points_to_src(dest, existing, src):
             print(f"Already linked: {dest} -> {src}")
             return True
         if not force:
@@ -98,7 +194,7 @@ def uninstall_one(target_dir: Path, src: Path, force: bool) -> bool:
     dest = target_dir / src.name
     existing = read_link(dest)
     if existing is not None:
-        if points_to_src(existing, src) or force:
+        if points_to_src(dest, existing, src) or force:
             remove_link(dest)
             print(f"Removed: {dest}")
         else:
@@ -116,17 +212,30 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--target", dest="targets", action="append", default=[], metavar="DIR", help="Install/uninstall into a specific skills directory (repeatable).")
     parser.add_argument("--skill", dest="skills", action="append", default=[], metavar="NAME", help="Install/uninstall specific skill(s) only (repeatable; default: all).")
     parser.add_argument("--init-home", action="store_true", help="Initialize $MENTOR_HOME (default: ~/.mentor) as a Git repo with competencies.md.")
+    parser.add_argument("--setup-only", action="store_true", help="Install Python .venv and verified frontend vendor assets without linking skills.")
     parser.add_argument("--force", action="store_true", help="Replace an existing skill symlink pointing elsewhere.")
     parser.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
     args = parser.parse_args(argv)
 
-    skill_srcs = discover_skills(args.skills)
-    if not skill_srcs:
-        print(f"Error: no skills found under {SKILLS_ROOT}", file=sys.stderr)
-        return 1
-
     home = Path.home()
-    mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor")
+    mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor").expanduser()
+
+    skill_srcs: list[Path] = []
+    if not args.setup_only:
+        skill_srcs = discover_skills(args.skills, expand_deps=not args.uninstall)
+        if not skill_srcs:
+            print(f"Error: no skills found under {SKILLS_ROOT}", file=sys.stderr)
+            return 1
+
+    if not args.uninstall:
+        ensure_venv()
+        ensure_vendor_assets()
+
+    if args.setup_only:
+        if args.init_home:
+            init_mentor_home(mentor_home)
+        return 0
+
     action = uninstall_one if args.uninstall else install_one
     targets = discover_targets(args.targets, home)
     ok = all([action(target, src, args.force) for target in targets for src in skill_srcs])

@@ -2,9 +2,9 @@
 
 AI coding agents ship features faster than you can absorb them. Mentor is a modular global skill pack that helps you stay in command of the codebase you are building.
 
-It ships three composable skills that work standalone or together:
+It ships three skills: `/lesson` and `/catchup` work standalone, and `/mentor` composes both:
 
-- `/lesson` ([skills/lesson/SKILL.md](./skills/lesson/SKILL.md)): Interactive local HTML Lesson Workspace with live SSE updates, focused file tabs, clickable concept cards, and syntax-highlighted code (`highlight.js`). Opens in T3 Code's side-by-side Preview pane or any local browser.
+- `/lesson` ([skills/lesson/SKILL.md](./skills/lesson/SKILL.md)): Interactive local HTML Lesson Workspace with live `watchfiles` + SSE updates, focused file tabs, clickable concept cards, Pygments syntax highlighting, and interactive unified/side-by-side Git diffs via `diff2html`. Opens in T3 Code's side-by-side Preview pane or any local browser.
 - `/catchup` ([skills/catchup/SKILL.md](./skills/catchup/SKILL.md)): Reconciles a chat session with current Git `HEAD`, uncommitted changes, and persistent learning memory stored outside your repositories (`~/.mentor/`).
 - `/mentor` ([skills/mentor/SKILL.md](./skills/mentor/SKILL.md)): Umbrella repository mentor and design partner. Composes `/catchup` and `/lesson` with Socratic teaching, progressive disclosure, and light consent-based editing.
 
@@ -15,7 +15,7 @@ Try prompts like these:
 
 ## Installation
 
-Prerequisites: `git` and Python 3.
+Prerequisites: `git` and Python 3.11+ (optional: `uv` for faster environment setup).
 
 Clone this repository and link the skills into your detected harness directories:
 
@@ -23,10 +23,10 @@ Clone this repository and link the skills into your detected harness directories
 python3 install.py --init-home
 ```
 
-Use `python install.py --init-home` on Windows or `./install.py --init-home` on Unix. `install.py` auto-detects installed harness directories under `$HOME` (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`, `~/.cursor/skills`) and links `skills/lesson`, `skills/catchup`, and `skills/mentor` into each. Running `git pull` updates every linked harness at once.
+Use `python install.py --init-home` on Windows or `./install.py --init-home` on Unix. `install.py` sets up a gitignored `.venv/` (via `uv` if installed, else `venv` + `pip`) from `pyproject.toml`, downloads SHA-256-verified `diff2html` and `highlight.js` theme assets into gitignored `skills/lesson/scripts/workspace/vendor/`, auto-detects installed harness directories under `$HOME` (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`, `~/.cursor/skills`), and links `skills/lesson`, `skills/catchup`, and `skills/mentor` into each. Running `git pull` updates every linked harness at once.
 
 Useful options:
-- `python3 install.py --skill lesson` installs only specific skill(s) (repeatable; defaults to all).
+- `python3 install.py --skill lesson` installs only specific skill(s) (repeatable; defaults to all). `--skill mentor` automatically includes its required `catchup` and `lesson` siblings.
 - `python3 install.py --target ~/.claude/skills` installs into a specific skills directory (repeatable).
 - `python3 install.py --uninstall` removes links pointing to this repository.
 - `MENTOR_HOME=/custom/path` overrides the default `~/.mentor` state directory.
@@ -38,15 +38,14 @@ Useful options:
 ```text
 ~/.mentor/
 ├── competencies.md                 # Tier 1: durable cross-repo technical competencies
+├── state.json                      # Machine-managed saved HEAD per repo key
 └── repos/
-    └── <repo-key>/
-        ├── graph.md                # Coarse subsystem map + reconciled_head frontmatter
-        └── knowledge.md            # Tier 2: repo understanding, open gaps, vision disagreements
+    └── <RepoName>--<root8>.md      # Tier 2: repo understanding, open gaps, vision disagreements
 ```
 
-`skills/catchup/scripts/catchup-state.py` derives `<repo-key>` from the canonical `origin` remote (or `<dirname>--<root-commit>` for local-only repos) using `git rev-parse --git-common-dir`. Main checkouts and linked Git worktrees share the same state.
+`skills/catchup/scripts/catchup-state.py` provides two commands: `status` (read-only JSON drift report against `state.json`) and `save` (records current committed `HEAD`, migrates `--unborn.md` after the first commit, and commits `$MENTOR_HOME`). Files use the real repository name plus an 8-char root-commit SHA (`<RepoName>--<root8>.md`) and are looked up by `*--<root8>.md`, so HTTPS/SSH switches, remote renames, folder renames, re-clones, and linked worktrees share the same notes.
 
-`/lesson` runs `skills/lesson/scripts/lesson-workspace.py` on `127.0.0.1` using Python 3 stdlib only, serving `skills/lesson/scripts/workspace/` (`index.html`, `style.css`, `app.js`) alongside read-only repository files and live SSE updates. It inherits system colors and fonts by default. Put optional CSS overrides in `~/.mentor/lesson.css` (`$MENTOR_HOME/lesson.css`).
+`/lesson` runs `skills/lesson/scripts/lesson-workspace.py` on `127.0.0.1` using Starlette, Uvicorn, `watchfiles`, `sse-starlette`, and Pygments (auto-executing via `.venv/`), serving `skills/lesson/scripts/workspace/` (`index.html`, `style.css`, `app.js`, and locally installed `vendor/` `diff2html` assets) alongside read-only repository files and unified/side-by-side Git diffs. It inherits system colors and fonts by default. Put optional CSS overrides in `~/.mentor/lesson.css` (`$MENTOR_HOME/lesson.css`).
 
 See [docs/foundation.md](./docs/foundation.md) for the design principles and rationale behind this workflow.
 

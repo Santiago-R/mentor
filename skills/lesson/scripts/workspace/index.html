@@ -4,6 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Lesson</title>
+<link rel="stylesheet" href="/pygments.css" />
+<link rel="stylesheet" href="/vendor/hljs-dark.min.css" media="(prefers-color-scheme: dark)" />
+<link rel="stylesheet" href="/vendor/hljs-light.min.css" media="(prefers-color-scheme: light)" />
+<link rel="stylesheet" href="/vendor/diff2html.min.css" />
 <link rel="stylesheet" href="/style.css" />
 <link rel="stylesheet" href="/user.css" />
 </head>
@@ -31,16 +35,20 @@
       <div class="file-strip" id="file-strip"></div>
       <div class="code-meta">
         <span class="code-path" id="code-path"></span>
-        <span class="range-badge" id="range-badge" style="display:none"></span>
+        <div class="code-meta-right">
+          <span class="range-badge" id="range-badge" style="display:none"></span>
+          <button id="diff-format-btn" class="diff-toggle" style="display:none" type="button">Split</button>
+        </div>
       </div>
       <div class="cue-strip" id="cue-strip"></div>
       <div class="code-scroll" id="code-scroll">
-        <table class="code-table"><tbody id="code-body"></tbody></table>
+        <table class="code-table" id="code-table"><tbody id="code-body"></tbody></table>
+        <div class="diff-view" id="diff-view" style="display:none"></div>
       </div>
     </section>
   </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js" integrity="sha384-RH2xi4eIQ/gjtbs9fUXM68sLSi99C7ZWBRX1vDrVv6GQXRibxXLbwO2NGZB74MbU" crossorigin="anonymous" defer></script>
+<script src="/vendor/diff2html-ui.min.js" defer></script>
 <script src="/app.js" defer></script>
 </body>
 </html>

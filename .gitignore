@@ -1,2 +1,5 @@
 __pycache__/
 *.py[cod]
+.venv/
+uv.lock
+skills/lesson/scripts/workspace/vendor/

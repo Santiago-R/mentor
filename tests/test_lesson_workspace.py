@@ -63,12 +63,16 @@ class MentorWorkspaceTestCase(unittest.TestCase):
 
         self.mentor_home = self.tmp / "mentor-home"
         self.mentor_home.mkdir()
-        self.proc = subprocess.Popen(
+        self.proc, self.port, self.base_url = self._start_server(self.repo)
+        self.addCleanup(lambda: self._stop_server(self.proc))
+
+    def _start_server(self, repo: Path) -> tuple[subprocess.Popen[str], int, str]:
+        proc = subprocess.Popen(
             [
                 sys.executable,
                 str(WORKSPACE_PY),
                 "--repo",
-                str(self.repo),
+                str(repo),
                 "--lesson-file",
                 str(self.lesson_file),
                 "--port",
@@ -80,63 +84,65 @@ class MentorWorkspaceTestCase(unittest.TestCase):
             text=True,
             encoding="utf-8",
         )
-        self.addCleanup(self._stop_server)
-
-        assert self.proc.stdout is not None
-        port_line = self.proc.stdout.readline().strip()
-        url_line = self.proc.stdout.readline().strip()
+        assert proc.stdout is not None
+        port_line = proc.stdout.readline().strip()
+        url_line = proc.stdout.readline().strip()
         self.assertTrue(port_line.startswith("LESSON_WORKSPACE_PORT="), f"unexpected stdout: {port_line!r}")
-        self.port = int(port_line.split("=", 1)[1])
-        self.assertEqual(url_line, f"LESSON_WORKSPACE_URL=http://127.0.0.1:{self.port}/")
-        self.base_url = f"http://127.0.0.1:{self.port}"
+        port = int(port_line.split("=", 1)[1])
+        self.assertEqual(url_line, f"LESSON_WORKSPACE_URL=http://127.0.0.1:{port}/")
+        return proc, port, f"http://127.0.0.1:{port}"
 
-    def _stop_server(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
+    def _stop_server(self, proc: subprocess.Popen[str]) -> None:
+        if proc.poll() is None:
+            proc.terminate()
             try:
-                self.proc.wait(timeout=3)
+                proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=3)
-        if self.proc.stdout is not None:
-            self.proc.stdout.close()
-        if self.proc.stderr is not None:
-            self.proc.stderr.close()
+                proc.kill()
+                proc.wait(timeout=3)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
 
-    def get_json(self, path: str) -> dict:
-        with urlopen(f"{self.base_url}{path}", timeout=3) as resp:
+    def get_json(self, path: str, base_url: str | None = None) -> dict:
+        with urlopen(f"{base_url or self.base_url}{path}", timeout=3) as resp:
             self.assertEqual(resp.status, 200)
             return json.loads(resp.read().decode("utf-8"))
 
-    def test_index_lesson_and_file_endpoints(self) -> None:
+    def test_index_assets_lesson_and_pygments_file_endpoints(self) -> None:
         with urlopen(f"{self.base_url}/", timeout=3) as resp:
             self.assertEqual(resp.status, 200)
             html = resp.read().decode("utf-8")
-            self.assertIn("<title>Lesson</title>", html)
+            self.assertIn("/pygments.css", html)
+            self.assertIn("/vendor/hljs-dark.min.css", html)
+            self.assertIn("/vendor/hljs-light.min.css", html)
+            self.assertIn("/vendor/diff2html.min.css", html)
+            self.assertIn("/vendor/diff2html-ui.min.js", html)
             self.assertIn("/style.css", html)
             self.assertIn("/user.css", html)
-            self.assertIn("highlight.min.js", html)
             self.assertIn("/app.js", html)
+            self.assertNotIn("cdnjs.cloudflare.com", html)
 
-        with urlopen(f"{self.base_url}/style.css", timeout=3) as resp:
-            self.assertEqual(resp.status, 200)
-            self.assertIn("text/css", resp.headers.get("Content-Type", ""))
-            self.assertIn("--accent", resp.read().decode("utf-8"))
+        for asset, content_type in (
+            ("/pygments.css", "text/css"),
+            ("/style.css", "text/css"),
+            ("/vendor/hljs-dark.min.css", "text/css"),
+            ("/vendor/hljs-light.min.css", "text/css"),
+            ("/vendor/diff2html.min.css", "text/css"),
+            ("/vendor/diff2html-ui.min.js", "javascript"),
+            ("/app.js", "javascript"),
+        ):
+            with self.subTest(asset=asset):
+                with urlopen(f"{self.base_url}{asset}", timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn(content_type, resp.headers.get("Content-Type", ""))
 
         with urlopen(f"{self.base_url}/user.css", timeout=3) as resp:
-            self.assertEqual(resp.status, 200)
-            self.assertIn("text/css", resp.headers.get("Content-Type", ""))
             self.assertEqual(resp.read().decode("utf-8"), "")
-
         (self.mentor_home / "lesson.css").write_text(":root { --radius: 2px; }\n", encoding="utf-8")
         with urlopen(f"{self.base_url}/user.css", timeout=3) as resp:
-            self.assertEqual(resp.status, 200)
             self.assertIn("--radius: 2px;", resp.read().decode("utf-8"))
-
-        with urlopen(f"{self.base_url}/app.js", timeout=3) as resp:
-            self.assertEqual(resp.status, 200)
-            self.assertIn("javascript", resp.headers.get("Content-Type", ""))
-            self.assertIn("/api/lesson", resp.read().decode("utf-8"))
 
         lesson_payload = self.get_json("/api/lesson")
         self.assertEqual(lesson_payload["repoName"], "sample-repo")
@@ -145,23 +151,81 @@ class MentorWorkspaceTestCase(unittest.TestCase):
 
         file_payload = self.get_json(f"/api/file?path={quote('src/app.py')}")
         self.assertEqual(file_payload["path"], "src/app.py")
-        self.assertEqual(file_payload["lines"], ["def greet(name):", "    return f'hi {name}'"])
+        self.assertEqual(len(file_payload["htmlLines"]), 2)
+        self.assertIn('<span class="k">def</span>', file_payload["htmlLines"][0])
 
-    def test_read_only_sandbox_rejects_traversal_git_and_non_files(self) -> None:
-        for bad_path in ("../outside.txt", ".git/HEAD", "src", "does-not-exist.py", ""):
+    def test_read_only_sandbox_and_file_guards(self) -> None:
+        for bad_path in ("../outside.txt", ".git/HEAD", "src", ""):
             with self.subTest(bad_path=bad_path):
                 with self.assertRaises(HTTPError) as ctx:
                     urlopen(f"{self.base_url}/api/file?path={quote(bad_path)}", timeout=3)
                 self.assertEqual(ctx.exception.code, 403)
 
-    def test_lesson_file_update_refreshes_api_and_emits_sse(self) -> None:
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"{self.base_url}/api/file?path={quote('does-not-exist.py')}", timeout=3)
+        self.assertEqual(ctx.exception.code, 404)
+
+        (self.repo / "src" / "bin.dat").write_bytes(b"hello\x00world")
+        (self.repo / "src" / "big.txt").write_bytes(b"a" * (512 * 1024 + 1))
+        (self.repo / "src" / "ff.txt").write_text("line1\fstill1\nline2\n", encoding="utf-8")
+
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"{self.base_url}/api/file?path={quote('src/bin.dat')}", timeout=3)
+        self.assertEqual(ctx.exception.code, 415)
+
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"{self.base_url}/api/file?path={quote('src/big.txt')}", timeout=3)
+        self.assertEqual(ctx.exception.code, 413)
+
+        ff_payload = self.get_json(f"/api/file?path={quote('src/ff.txt')}")
+        self.assertEqual(ff_payload["htmlLines"], ["line1\fstill1", "line2"])
+
+    def test_diff_endpoint_gitignore_and_end_of_options_defense(self) -> None:
+        git_repo = self.tmp / "git-repo"
+        git_repo.mkdir()
+        subprocess.run(["git", "-C", str(git_repo), "init", "-q", "-b", "main"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "Test User"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "test@example.com"], check=True)
+        (git_repo / ".gitignore").write_text("dist/\n*.log\n", encoding="utf-8")
+        (git_repo / "dist").mkdir()
+        (git_repo / "dist" / "bundle.js").write_text("ignored\n", encoding="utf-8")
+        (git_repo / "debug.log").write_text("ignored\n", encoding="utf-8")
+        (git_repo / "app.py").write_text("v1\n", encoding="utf-8")
+        (git_repo / "old.py").write_text("gone soon\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(git_repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "-q", "-m", "c1"], check=True)
+
+        (git_repo / "app.py").write_text("v2\n", encoding="utf-8")
+        (git_repo / "old.py").unlink()
+        subprocess.run(["git", "-C", str(git_repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "-q", "-m", "c2"], check=True)
+
+        (git_repo / "app.py").write_text("v3-staged\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(git_repo), "add", "app.py"], check=True)
+        (git_repo / "app.py").write_text("v4-working\n", encoding="utf-8")
+
+        injected_file = self.tmp / "should-not-exist"
+        diff_proc, _, base = self._start_server(git_repo)
+        self.addCleanup(lambda: self._stop_server(diff_proc))
+
+        self.assertEqual(self.get_json("/api/lesson", base)["allFiles"], [".gitignore", "app.py"])
+        self.assertIn("+v4-working", self.get_json("/api/diff?spec=working", base)["raw"])
+        self.assertIn("+v3-staged", self.get_json("/api/diff?spec=staged", base)["raw"])
+        self.assertIn("-gone soon", self.get_json(f"/api/diff?spec={quote('HEAD~1..HEAD')}&path={quote('old.py')}", base)["raw"])
+
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"{base}/api/diff?spec={quote(f'--output={injected_file}')}", timeout=3)
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertFalse(injected_file.exists())
+
+    def test_sse_watchfiles_invalid_json_and_atomic_replace(self) -> None:
         received: dict[str, str] = {}
         connected = threading.Event()
         done = threading.Event()
 
         def consume_sse() -> None:
             event_name = ""
-            with urlopen(f"{self.base_url}/events", timeout=5) as resp:
+            with urlopen(f"{self.base_url}/events", timeout=6) as resp:
                 for raw in resp:
                     line = raw.decode("utf-8").rstrip("\r\n")
                     if line == ": connected":
@@ -178,30 +242,20 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         reader.start()
         self.assertTrue(connected.wait(timeout=3), "SSE stream did not connect in time")
 
-        updated_lesson = {**self.initial_lesson, "title": "Updated Walkthrough"}
-        time.sleep(0.05)
-        self.lesson_file.write_text(json.dumps(updated_lesson), encoding="utf-8")
+        self.lesson_file.write_text("{not valid json", encoding="utf-8")
+        time.sleep(0.45)
+        self.assertIn("error", self.get_json("/api/lesson"))
+        self.assertFalse(done.is_set(), "SSE must not emit on invalid lesson JSON")
 
-        self.assertTrue(done.wait(timeout=3), "SSE lesson event was not received")
+        updated_lesson = {**self.initial_lesson, "title": "Atomic Updated Walkthrough"}
+        tmp_file = self.tmp / "lesson.json.tmp"
+        tmp_file.write_text(json.dumps(updated_lesson), encoding="utf-8")
+        os.replace(tmp_file, self.lesson_file)
+
+        self.assertTrue(done.wait(timeout=4), "SSE lesson event was not received")
         self.assertEqual(received.get("event"), "lesson")
-        self.assertEqual(json.loads(received["data"])["title"], "Updated Walkthrough")
-
-        lesson_payload = self.get_json("/api/lesson")
-        self.assertEqual(lesson_payload["lesson"]["title"], "Updated Walkthrough")
-
-    def test_git_ls_files_respects_gitignore(self) -> None:
-        git_repo = self.tmp / "git-repo"
-        git_repo.mkdir()
-        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
-        (git_repo / ".gitignore").write_text("dist/\n*.log\n", encoding="utf-8")
-        (git_repo / "dist").mkdir()
-        (git_repo / "dist" / "bundle.js").write_text("ignored\n", encoding="utf-8")
-        (git_repo / "debug.log").write_text("ignored\n", encoding="utf-8")
-        (git_repo / "main.py").write_text("print('ok')\n", encoding="utf-8")
-
-        import runpy
-        list_repo_files = runpy.run_path(str(WORKSPACE_PY))["list_repo_files"]
-        self.assertEqual(list_repo_files(git_repo), [".gitignore", "main.py"])
+        self.assertEqual(json.loads(received["data"])["title"], "Atomic Updated Walkthrough")
+        self.assertEqual(self.get_json("/api/lesson")["lesson"]["title"], "Atomic Updated Walkthrough")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,15 @@
+[project]
+name = "mentor-skills"
+version = "0.1.0"
+description = "Composable repository learning skills (/mentor, /catchup, /lesson)"
+requires-python = ">=3.11"
+dependencies = [
+    "Pygments>=2.18",
+    "starlette>=0.40",
+    "sse-starlette>=2.1",
+    "uvicorn>=0.30",
+    "watchfiles>=1.0",
+]
+
+[tool.uv]
+package = false

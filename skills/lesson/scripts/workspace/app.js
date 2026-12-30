@@ -3,7 +3,16 @@ let allFiles = [];
 let activeStepId = null;
 let activeNodeIdx = -1;
 let currentFile = "";
+let currentDiff = "";
+let currentRender = null;
+let diffOutputFormat = "line-by-line";
+let codeRequestSeq = 0;
+let hasConnectedOnce = false;
 const fileCache = new Map();
+
+function normPath(p) {
+  return String(p || "").replace(/\\/g, "/");
+}
 
 function esc(s) {
   return String(s)
@@ -13,65 +22,36 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
-function detectLanguage(relPath) {
-  if (!window.hljs) return null;
-  const base = relPath.split("/").pop().toLowerCase();
-  const key = base.includes(".") ? base.split(".").pop() : base;
-  return key && window.hljs.getLanguage(key) ? key : null;
-}
-
-function splitHighlightedLines(html) {
-  const openTags = [];
-  return html.split("\n").map(rawLine => {
-    const prefix = openTags.join("");
-    const tagRe = /<(\/?)span\b[^>]*>/g;
-    let match;
-    while ((match = tagRe.exec(rawLine)) !== null) {
-      if (match[1] === "/") {
-        openTags.pop();
-      } else {
-        openTags.push(match[0]);
-      }
-    }
-    const suffix = "</span>".repeat(openTags.length);
-    return prefix + rawLine + suffix;
-  });
-}
-
-function highlightLines(lines, relPath) {
-  const lang = detectLanguage(relPath);
-  if (!lang) return lines.map(esc);
-  try {
-    const result = window.hljs.highlight(lines.join("\n"), {
-      language: lang,
-      ignoreIllegals: true,
-    });
-    return splitHighlightedLines(result.value);
-  } catch {
-    return lines.map(esc);
-  }
+function normalizeRange(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const start = parseInt(raw[0], 10);
+  const end = raw.length >= 2 ? parseInt(raw[1], 10) : start;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return start <= end ? [start, end] : [end, start];
 }
 
 function renderFileStrip() {
   const strip = document.getElementById("file-strip");
   strip.innerHTML = "";
   const focused = (lesson && Array.isArray(lesson.focusedFiles)) ? lesson.focusedFiles : [];
+  const activeNorm = normPath(currentFile);
   focused.forEach(f => {
     if (!f || !f.path) return;
+    const fNorm = normPath(f.path);
     const btn = document.createElement("button");
-    btn.className = "file-pill" + (f.path === currentFile ? " active" : "");
-    const label = f.label || f.path.split("/").pop();
+    btn.className = "file-pill" + (!currentDiff && fNorm === activeNorm ? " active" : "");
+    const label = f.label || fNorm.split("/").pop();
     const roleHtml = f.role ? `<span class="file-role">${esc(f.role)}</span>` : "";
     btn.innerHTML = `<span>${esc(label)}</span>${roleHtml}`;
     btn.onclick = () => {
       activeNodeIdx = -1;
       renderStepBody();
-      showCode(f.path, null, "");
+      showCode(f.path, null, "", "");
     };
     strip.appendChild(btn);
   });
 
-  const focusedPaths = new Set(focused.map(f => f.path));
+  const focusedPaths = new Set(focused.map(f => normPath(f.path)));
   const wrap = document.createElement("div");
   wrap.className = "all-files-wrap";
   const sel = document.createElement("select");
@@ -86,14 +66,14 @@ function renderFileStrip() {
     const opt = document.createElement("option");
     opt.value = p;
     opt.textContent = p;
-    if (p === currentFile && !focusedPaths.has(p)) opt.selected = true;
+    if (!currentDiff && normPath(p) === activeNorm && !focusedPaths.has(normPath(p))) opt.selected = true;
     sel.appendChild(opt);
   });
   sel.onchange = () => {
     if (!sel.value) return;
     activeNodeIdx = -1;
     renderStepBody();
-    showCode(sel.value, null, "");
+    showCode(sel.value, null, "", "");
   };
   wrap.appendChild(sel);
   strip.appendChild(wrap);
@@ -134,9 +114,12 @@ function renderStepBody() {
     const btn = document.createElement("button");
     btn.className = "node-card" + (idx === activeNodeIdx ? " active" : "");
     const nodeFile = node.file || step.file || "";
-    const shortFile = nodeFile.split("/").pop();
-    const lines = Array.isArray(node.lines) && node.lines.length >= 2 ? node.lines : null;
-    const locText = lines ? `${shortFile}:${lines[0]}-${lines[1]}` : shortFile;
+    const nodeDiff = (node.diff !== undefined ? node.diff : step.diff) || "";
+    const shortFile = nodeFile ? normPath(nodeFile).split("/").pop() : (nodeDiff ? `diff:${nodeDiff}` : "");
+    const lines = normalizeRange(node.lines);
+    const locText = lines
+      ? `${shortFile}:${lines[0] === lines[1] ? lines[0] : `${lines[0]}-${lines[1]}`}`
+      : shortFile;
     btn.innerHTML = `
       <div class="node-top">
         <span class="node-title">${esc(node.label || "")}</span>
@@ -148,34 +131,41 @@ function renderStepBody() {
       activeNodeIdx = idx;
       renderStepBody();
       const cue = node.detail ? `${node.label}: ${node.detail}` : (node.label || "");
-      showCode(nodeFile, lines, cue);
+      showCode(nodeFile, lines, cue, nodeDiff);
     };
     list.appendChild(btn);
   });
 }
 
-async function showCode(relPath, range, cue) {
-  if (!relPath) return;
-  let data = fileCache.get(relPath);
-  if (!data) {
-    const res = await fetch(`/api/file?path=${encodeURIComponent(relPath)}`);
-    if (!res.ok) return;
-    data = await res.json();
-    fileCache.set(relPath, data);
-  }
-  currentFile = data.path;
-  renderFileStrip();
+function clearCode(message) {
+  currentFile = "";
+  currentDiff = "";
+  currentRender = null;
+  document.getElementById("code-path").textContent = "";
+  document.getElementById("range-badge").style.display = "none";
+  document.getElementById("diff-format-btn").style.display = "none";
+  document.getElementById("cue-strip").classList.remove("visible");
+  const diffEl = document.getElementById("diff-view");
+  diffEl.style.display = "none";
+  diffEl.classList.remove("single-file-diff");
+  diffEl.innerHTML = "";
+  document.getElementById("code-table").style.display = "";
+  const tbody = document.getElementById("code-body");
+  tbody.innerHTML = message
+    ? `<tr><td colspan="2" class="code-error">${esc(message)}</td></tr>`
+    : "";
+}
 
-  document.getElementById("code-path").textContent = `${data.path} · ${data.lines.length}`;
+function renderCodeBody(state) {
+  const { path, htmlLines, raw, range, cue, diff } = state;
+  const pathEl = document.getElementById("code-path");
   const badge = document.getElementById("range-badge");
-  if (range && range.length >= 2) {
-    badge.textContent = range[0] === range[1] ? `L${range[0]}` : `L${range[0]}-${range[1]}`;
-    badge.style.display = "inline-block";
-  } else {
-    badge.style.display = "none";
-  }
-
+  const diffBtn = document.getElementById("diff-format-btn");
   const cueEl = document.getElementById("cue-strip");
+  const tableEl = document.getElementById("code-table");
+  const diffEl = document.getElementById("diff-view");
+  const tbody = document.getElementById("code-body");
+
   if (cue) {
     cueEl.textContent = cue;
     cueEl.classList.add("visible");
@@ -183,9 +173,57 @@ async function showCode(relPath, range, cue) {
     cueEl.classList.remove("visible");
   }
 
-  const renderedLines = highlightLines(data.lines, data.path);
-  const tbody = document.getElementById("code-body");
-  tbody.innerHTML = renderedLines.map((lineHtml, i) => {
+  if (diff) {
+    pathEl.textContent = `diff (${diff}) · ${path || "all files"}`;
+    badge.style.display = "none";
+    tableEl.style.display = "none";
+    tbody.innerHTML = "";
+    diffEl.style.display = "block";
+    diffEl.classList.toggle("single-file-diff", Boolean(path));
+    diffBtn.style.display = "inline-block";
+    diffBtn.textContent = diffOutputFormat === "line-by-line" ? "Split" : "Unified";
+
+    if (!raw || !raw.trim()) {
+      diffEl.innerHTML = `<div class="code-error">No diff output.</div>`;
+      return;
+    }
+    if (window.Diff2HtmlUI) {
+      diffEl.innerHTML = "";
+      const ui = new window.Diff2HtmlUI(diffEl, raw, {
+        drawFileList: !path,
+        fileContentToggle: false,
+        matching: "lines",
+        outputFormat: diffOutputFormat,
+        colorScheme: "auto",
+        highlight: true,
+      });
+      ui.draw();
+      ui.highlightCode();
+    } else {
+      diffEl.innerHTML = `<div class="code-error">diff2html assets missing. Run: python3 install.py</div><pre class="code-error">${esc(raw)}</pre>`;
+    }
+    return;
+  }
+
+  diffEl.style.display = "none";
+  diffEl.classList.remove("single-file-diff");
+  diffEl.innerHTML = "";
+  diffBtn.style.display = "none";
+  tableEl.style.display = "";
+  pathEl.textContent = `${path} · ${htmlLines.length}`;
+
+  if (range) {
+    badge.textContent = range[0] === range[1] ? `L${range[0]}` : `L${range[0]}-${range[1]}`;
+    badge.style.display = "inline-block";
+  } else {
+    badge.style.display = "none";
+  }
+
+  if (!htmlLines.length) {
+    tbody.innerHTML = "";
+    return;
+  }
+  tbody.innerHTML = htmlLines.map((lineHtml, i) => {
     const ln = i + 1;
     const hl = range && ln >= range[0] && ln <= range[1];
     return `<tr class="code-row${hl ? " hl" : ""}" id="L${ln}">
@@ -193,22 +231,70 @@ async function showCode(relPath, range, cue) {
       <td class="src">${lineHtml || " "}</td>
     </tr>`;
   }).join("");
+}
 
-  tbody.querySelectorAll(".ln").forEach(td => {
-    td.onclick = () => {
-      const n = parseInt(td.dataset.ln, 10);
-      tbody.querySelectorAll(".code-row.hl").forEach(r => r.classList.remove("hl"));
-      const row = document.getElementById(`L${n}`);
-      if (row) row.classList.add("hl");
-      badge.textContent = `L${n}`;
-      badge.style.display = "inline-block";
-      cueEl.classList.remove("visible");
-    };
-  });
+async function showCode(relPath, rawRange, cue, diffSpec) {
+  const seq = ++codeRequestSeq;
+  const diff = diffSpec || "";
+  const range = normalizeRange(rawRange);
+  if (!relPath && !diff) {
+    clearCode("");
+    renderFileStrip();
+    return;
+  }
+
+  const cacheKey = `${diff ? `diff:${diff}:` : "file:"}${normPath(relPath)}`;
+  let data = fileCache.get(cacheKey);
+  if (!data) {
+    const url = diff
+      ? `/api/diff?spec=${encodeURIComponent(diff)}${relPath ? `&path=${encodeURIComponent(relPath)}` : ""}`
+      : `/api/file?path=${encodeURIComponent(relPath)}`;
+    let res;
+    try {
+      res = await fetch(url);
+    } catch {
+      if (seq !== codeRequestSeq) return;
+      clearCode("Failed to fetch from workspace server.");
+      renderFileStrip();
+      return;
+    }
+    if (seq !== codeRequestSeq) return;
+    if (!res.ok) {
+      let errMsg = `Unable to load (${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody && errBody.error) errMsg = errBody.error;
+      } catch {}
+      if (seq !== codeRequestSeq) return;
+      clearCode(errMsg);
+      renderFileStrip();
+      return;
+    }
+    data = await res.json();
+    if (seq !== codeRequestSeq) return;
+    fileCache.set(cacheKey, data);
+  }
+
+  currentFile = data.path || relPath || "";
+  currentDiff = diff;
+  currentRender = {
+    path: currentFile,
+    htmlLines: Array.isArray(data.htmlLines) ? data.htmlLines : [],
+    raw: typeof data.raw === "string" ? data.raw : "",
+    range,
+    cue,
+    diff,
+  };
+  renderFileStrip();
+  renderCodeBody(currentRender);
 
   requestAnimationFrame(() => {
-    if (range && range.length >= 2) {
-      const mid = Math.max(1, Math.floor((range[0] + range[1]) / 2));
+    if (seq !== codeRequestSeq) return;
+    if (!diff && range && currentRender.htmlLines.length > 0) {
+      const mid = Math.min(
+        currentRender.htmlLines.length,
+        Math.max(1, Math.floor((range[0] + range[1]) / 2))
+      );
       const row = document.getElementById(`L${mid}`);
       if (row) row.scrollIntoView({ behavior: "instant", block: "center" });
     } else {
@@ -225,11 +311,13 @@ function selectStep(stepId) {
   activeNodeIdx = -1;
   renderSteps();
   renderStepBody();
-  const range = (step.startLine && step.endLine) ? [step.startLine, step.endLine] : null;
-  showCode(step.file, range, step.cue || "");
+  const range = step.startLine
+    ? normalizeRange([step.startLine, step.endLine ?? step.startLine])
+    : null;
+  showCode(step.file || "", range, step.cue || "", step.diff || "");
 }
 
-function applyLesson(nextLesson) {
+function applyLesson(nextLesson, errorMsg) {
   lesson = nextLesson || {};
   fileCache.clear();
   if (lesson.lang) document.documentElement.lang = lesson.lang;
@@ -237,7 +325,16 @@ function applyLesson(nextLesson) {
   const kickerEl = document.getElementById("lesson-kicker");
   if (kickerEl) kickerEl.textContent = lesson.kicker || "Lesson";
   document.getElementById("lesson-title").textContent = lesson.title || "Lesson";
-  document.getElementById("lesson-sub").textContent = lesson.subtitle || "";
+  document.getElementById("lesson-sub").textContent = errorMsg || lesson.subtitle || "";
+  if (errorMsg) {
+    activeStepId = null;
+    activeNodeIdx = -1;
+    renderSteps();
+    renderStepBody();
+    renderFileStrip();
+    clearCode(errorMsg);
+    return;
+  }
   const steps = Array.isArray(lesson.steps) ? lesson.steps : [];
   if (steps.length > 0) {
     const targetId = lesson.activeStepId
@@ -246,10 +343,10 @@ function applyLesson(nextLesson) {
   } else {
     activeStepId = null;
     activeNodeIdx = -1;
-    document.getElementById("code-path").textContent = lesson.emptyFileLabel || "";
     renderSteps();
     renderStepBody();
     renderFileStrip();
+    clearCode("");
   }
 }
 
@@ -259,15 +356,54 @@ async function refreshLesson() {
   const data = await res.json();
   allFiles = Array.isArray(data.allFiles) ? data.allFiles : [];
   document.getElementById("repo-name").textContent = data.repoName || "";
-  applyLesson(data.lesson);
+  applyLesson(data.lesson, data.error || "");
 }
 
 async function init() {
+  document.getElementById("diff-format-btn").addEventListener("click", () => {
+    diffOutputFormat = diffOutputFormat === "line-by-line" ? "side-by-side" : "line-by-line";
+    if (currentRender && currentRender.diff) renderCodeBody(currentRender);
+  });
+
+  document.getElementById("code-body").addEventListener("click", ev => {
+    const td = ev.target.closest(".ln");
+    if (!td) return;
+    const n = parseInt(td.dataset.ln, 10);
+    if (!Number.isFinite(n)) return;
+    const tbody = document.getElementById("code-body");
+    tbody.querySelectorAll(".code-row.hl").forEach(r => r.classList.remove("hl"));
+    const row = document.getElementById(`L${n}`);
+    if (row) row.classList.add("hl");
+    const badge = document.getElementById("range-badge");
+    badge.textContent = `L${n}`;
+    badge.style.display = "inline-block";
+    document.getElementById("cue-strip").classList.remove("visible");
+    if (currentRender) currentRender = { ...currentRender, range: [n, n], cue: "" };
+    if (activeNodeIdx !== -1) {
+      activeNodeIdx = -1;
+      renderStepBody();
+    }
+  });
+
   await refreshLesson();
 
+  const dot = document.querySelector(".live-dot");
   const es = new EventSource("/events");
-  es.addEventListener("lesson", () => {
-    refreshLesson().catch(() => {});
+  es.addEventListener("open", () => {
+    if (dot) dot.classList.remove("disconnected");
+    if (hasConnectedOnce) refreshLesson().catch(() => {});
+    hasConnectedOnce = true;
+  });
+  es.addEventListener("error", () => {
+    if (dot) dot.classList.add("disconnected");
+  });
+  es.addEventListener("lesson", ev => {
+    try {
+      const parsed = JSON.parse(ev.data);
+      applyLesson(parsed, "");
+    } catch {
+      refreshLesson().catch(() => {});
+    }
   });
 }
 

@@ -3,33 +3,31 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATE_PY = ROOT_DIR / "skills" / "catchup" / "scripts" / "catchup-state.py"
 INSTALL_PY = ROOT_DIR / "install.py"
 
 
-def run_cmd(cmd: list[str], env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, env=env, text=True, encoding="utf-8", capture_output=True, check=check)
+def run_cmd(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, env=env, cwd=cwd, text=True, encoding="utf-8", capture_output=True, check=check)
 
 
 def git(repo: Path, *args: str) -> str:
     return run_cmd(["git", "-C", str(repo), *args]).stdout.strip()
-
-
-def parse_fields(output: str) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for line in output.splitlines():
-        if "=" in line:
-            k, v = line.split("=", 1)
-            fields.setdefault(k, v)
-    return fields
 
 
 class MentorTestCase(unittest.TestCase):
@@ -39,15 +37,18 @@ class MentorTestCase(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.mentor_home = self.tmp / "mentor-home"
 
-    def state(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def state(self, *args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, "MENTOR_HOME": str(self.mentor_home)}
-        return run_cmd([sys.executable, str(STATE_PY), *args], env=env, check=check)
+        return run_cmd([sys.executable, str(STATE_PY), *args], env=env, cwd=cwd, check=check)
+
+    def state_json(self, *args: str, cwd: Path | None = None) -> dict[str, Any]:
+        return json.loads(self.state(*args, cwd=cwd).stdout)
 
     def install(self, fake_home: Path, *args: str) -> str:
         env = {**os.environ, "HOME": str(fake_home), "USERPROFILE": str(fake_home), "MENTOR_HOME": str(fake_home / ".mentor")}
         return run_cmd([sys.executable, str(INSTALL_PY), *args], env=env).stdout
 
-    def make_repo(self, name: str = "MyLocalApp") -> tuple[Path, str, str]:
+    def make_repo(self, name: str = "MyLocalApp") -> tuple[Path, str]:
         repo = self.tmp / name
         (repo / "src" / "auth").mkdir(parents=True)
         (repo / "src" / "storage").mkdir(parents=True)
@@ -58,97 +59,143 @@ class MentorTestCase(unittest.TestCase):
         (repo / "src" / "storage" / "index.txt").write_text("storage v1\n", encoding="utf-8")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "initial commit")
-        return repo, git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "--short", "HEAD")
+        return repo, git(repo, "rev-parse", "HEAD")
 
-    def seed_graph(self, repo: Path, reconciled_head: str) -> tuple[dict[str, str], Path]:
-        fields = parse_fields(self.state("--repo", str(repo), "init").stdout)
-        graph = Path(fields["GRAPH_FILE"])
-        graph.write_text(
-            f"---\nrepo_key: {fields['REPO_KEY']}\nrepo_name: {repo.name}\nremote: none\n"
-            f"reconciled_head: {reconciled_head}\nbranch: main\nupdated_at: 2026-12-02\n---\n",
-            encoding="utf-8",
-        )
-        return fields, graph
+    def test_real_repo_name_subdirectory_and_worktree_parity(self) -> None:
+        repo, c1 = self.make_repo("MyLocalApp")
+        expected = f"MyLocalApp--{c1[:8]}"
 
-    def test_local_repo_subdirectory_and_worktree_parity(self) -> None:
-        repo, c1, _ = self.make_repo()
-        expected = f"mylocalapp--{c1[:8]}"
-
-        main_f = parse_fields(self.state("--repo", str(repo), "status").stdout)
-        self.assertEqual((main_f["REPO_KEY"], main_f["INITIALIZED"]), (expected, "false"))
-        self.assertEqual(parse_fields(self.state("--repo", str(repo / "src" / "auth"), "status").stdout)["REPO_KEY"], expected)
+        main_s = self.state_json("--repo", str(repo), "status")
+        self.assertEqual((main_s["repo_key"], main_s["initialized"]), (expected, False))
+        self.assertEqual(Path(main_s["repo_file"]), self.mentor_home / "repos" / f"{expected}.md")
+        self.assertEqual(self.state_json("status", "--repo", str(repo / "src" / "auth"))["repo_key"], expected)
 
         wt = self.tmp / "completely-different-worktree-name"
         git(repo, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
-        wt_f = parse_fields(self.state("--repo", str(wt), "status").stdout)
-        self.assertEqual((wt_f["REPO_KEY"], wt_f["REPO_NAME"]), (expected, "MyLocalApp"))
+        wt_s = self.state_json("status", "--repo", str(wt))
+        self.assertEqual((wt_s["repo_key"], wt_s["repo_name"]), (expected, "MyLocalApp"))
 
-    def test_remote_url_normalization_parity(self) -> None:
-        repo, _, _ = self.make_repo("remote-test")
+    def test_folder_rename_and_remote_changes_preserve_notes(self) -> None:
+        repo, c1 = self.make_repo("OriginalName")
+        expected = f"OriginalName--{c1[:8]}"
+
+        saved = self.state_json("save", "--repo", str(repo), "initial save")
+        self.assertEqual(saved["status"], "committed")
+        self.assertEqual(saved["saved_head"], c1)
+        Path(saved["repo_file"]).write_text("# OriginalName Notes\n", encoding="utf-8")
+        self.state_json("save", "--repo", str(repo), "add notes")
+
         for i, url in enumerate((
             "https://github.com/AcmeOrg/Cool-Repo.git",
             "git@github.com:AcmeOrg/Cool-Repo.git",
             "ssh://git@github.com:22/AcmeOrg/Cool-Repo.GIT/",
+            "git@gitlab.com:12345/myrepo.git",
+            "..",
+            ".",
         )):
             git(repo, "remote", "add" if i == 0 else "set-url", "origin", url)
-            self.assertEqual(parse_fields(self.state("--repo", str(repo), "status").stdout)["REPO_KEY"], "github.com--acmeorg--cool-repo")
+            s = self.state_json("status", "--repo", str(repo))
+            self.assertEqual(s["repo_key"], expected)
+            self.assertTrue(s["initialized"])
 
-    def test_init_commit_isolation_and_clean_reconciliation(self) -> None:
-        repo, c1, c1_short = self.make_repo()
-        init_f, _ = self.seed_graph(repo, c1)
-        self.assertTrue((self.mentor_home / ".git").is_dir())
-        self.assertTrue(Path(init_f["COMPETENCIES_FILE"]).is_file())
+        git(repo, "remote", "remove", "origin")
+        renamed = self.tmp / "RenamedApp"
+        repo.rename(renamed)
+        s_renamed = self.state_json("status", "--repo", str(renamed))
+        self.assertEqual(s_renamed["repo_key"], expected)
+        self.assertEqual(s_renamed["saved_head"], c1)
+        self.assertTrue(s_renamed["initialized"])
+        self.assertEqual(Path(s_renamed["repo_file"]).read_text(encoding="utf-8"), "# OriginalName Notes\n")
 
-        c_out = parse_fields(self.state("--repo", str(repo), "commit", "mentor(MyLocalApp): bootstrap graph").stdout)
-        self.assertEqual((c_out["MENTOR_COMMIT"], git(repo, "status", "--porcelain")), ("committed", ""))
-        self.assertEqual(parse_fields(self.state("--repo", str(repo), "commit", "noop").stdout)["MENTOR_COMMIT"], "noop")
+    def test_unborn_repo_migrates_to_root_sha_on_first_commit(self) -> None:
+        repo = self.tmp / "FreshApp"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.name", "Test User")
+        git(repo, "config", "user.email", "test@example.com")
 
-        clean = parse_fields(self.state("--repo", str(repo), "status", c1_short).stdout)
-        self.assertEqual((clean["INITIALIZED"], clean["REPO_DRIFT"], clean["THREAD_DRIFT"], clean["DIRTY"]), ("true", "none", "none", "false"))
+        s0 = self.state_json("status", "--repo", str(repo))
+        self.assertEqual((s0["repo_key"], s0["initialized"], s0["drift"]["status"]), ("FreshApp--unborn", False, "none"))
+        unborn_file = Path(s0["repo_file"])
+        unborn_file.parent.mkdir(parents=True, exist_ok=True)
+        unborn_file.write_text("# FreshApp Notes\n", encoding="utf-8")
+        saved0 = self.state_json("save", "--repo", str(repo), "save unborn notes")
+        self.assertEqual(saved0["repo_key"], "FreshApp--unborn")
 
-    def test_concurrent_multi_thread_drift(self) -> None:
-        repo, c1, c1_short = self.make_repo()
-        _, graph = self.seed_graph(repo, c1)
-        (repo / "src" / "auth" / "index.txt").write_text("auth v2\n", encoding="utf-8")
+        (repo / "README.md").write_text("# Fresh\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "first commit")
+        c1 = git(repo, "rev-parse", "HEAD")
+
+        s1 = self.state_json("status", "--repo", str(repo))
+        self.assertEqual((s1["repo_key"], s1["initialized"], s1["drift"]["status"]), ("FreshApp--unborn", True, "changed"))
+        self.assertTrue(any("first commit" in ln for ln in s1["drift"]["commits"]))
+
+        saved1 = self.state_json("save", "--repo", str(repo), "migrate unborn")
+        expected_key = f"FreshApp--{c1[:8]}"
+        self.assertEqual(saved1["repo_key"], expected_key)
+        self.assertFalse(unborn_file.exists())
+        self.assertTrue(Path(saved1["repo_file"]).is_file())
+        state_data = json.loads((self.mentor_home / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("FreshApp--unborn", state_data)
+        self.assertEqual(state_data[expected_key]["head"], c1)
+
+    def test_save_home_only_and_drift_lifecycle(self) -> None:
+        repo, c1 = self.make_repo("CycleApp")
+        home_save = self.state_json("save", "--home-only", "init home", cwd=repo)
+        self.assertEqual(home_save["status"], "committed")
+        self.assertNotIn("repo_key", home_save)
+        self.assertFalse((self.mentor_home / "state.json").exists())
+        self.assertFalse(Path(home_save["competencies_file"]).read_text(encoding="utf-8").startswith("---"))
+
+        saved1 = self.state_json("save", "--repo", str(repo), "track repo")
+        self.assertEqual((saved1["status"], saved1["saved_head"], git(repo, "status", "--porcelain")), ("committed", c1, ""))
+        self.assertEqual(self.state_json("save", "--repo", str(repo), "noop")["status"], "noop")
+
         (repo / "src" / "storage" / "index.txt").write_text("storage v2\n", encoding="utf-8")
         git(repo, "add", "-A")
-        git(repo, "commit", "-q", "-m", "update auth and storage")
+        git(repo, "commit", "-q", "-m", "second commit")
         c2 = git(repo, "rev-parse", "HEAD")
 
-        out_a = self.state("--repo", str(repo), "status", c1_short).stdout
-        fa = parse_fields(out_a)
-        self.assertEqual((fa["REPO_DRIFT"], fa["THREAD_DRIFT"]), ("changed", "changed"))
-        self.assertIn("src/auth/index.txt", out_a)
+        s2 = self.state_json("status", "--repo", str(repo))
+        self.assertEqual(s2["drift"]["status"], "changed")
+        self.assertIn("src/storage/index.txt", s2["drift"]["diff_stat"])
 
-        graph.write_text(graph.read_text(encoding="utf-8").replace(c1, c2), encoding="utf-8")
-        out_b = self.state("--repo", str(repo), "status", c1_short).stdout
-        fb = parse_fields(out_b)
-        self.assertEqual((fb["REPO_DRIFT"], fb["THREAD_DRIFT"]), ("none", "changed"))
-        self.assertIn("src/storage/index.txt", out_b)
+        self.state_json("save", "--repo", str(repo), "reconcile c2")
+        s_clean = self.state_json("status", "--repo", str(repo))
+        self.assertEqual((s_clean["saved_head"], s_clean["drift"]["status"]), (c2, "none"))
 
-    def test_dirty_tree_and_unreachable_reconciled_head(self) -> None:
-        repo, c1, _ = self.make_repo()
-        _, graph = self.seed_graph(repo, c1)
-        (repo / "src" / "auth" / "index.txt").write_text("uncommitted\n", encoding="utf-8")
-
-        out = self.state("--repo", str(repo), "status").stdout
-        self.assertEqual(parse_fields(out)["DIRTY"], "true")
-        for needle in ("DIRTY_FILES_BEGIN", "src/auth/index.txt", "DIRTY_FILES_END"):
-            self.assertIn(needle, out)
-
-        graph.write_text(graph.read_text(encoding="utf-8").replace(c1, "deadbeef" * 5), encoding="utf-8")
-        self.assertEqual(parse_fields(self.state("--repo", str(repo), "status").stdout)["REPO_DRIFT"], "changed")
-
-    def test_crlf_frontmatter_and_non_git_error(self) -> None:
+    def test_dirty_porcelain_rewound_head_unreachable_state_and_gpg_override(self) -> None:
         non_git = self.tmp / "not-a-repo"
         non_git.mkdir()
-        self.assertEqual(self.state("--repo", str(non_git), "status", check=False).returncode, 1)
+        self.assertEqual(self.state("status", "--repo", str(non_git), check=False).returncode, 1)
 
-        repo, c1, _ = self.make_repo()
-        _, graph = self.seed_graph(repo, c1)
-        graph.write_bytes(f'---\r\nreconciled_head: "{c1}"\r\n---\r\n'.encode("utf-8"))
-        fields = parse_fields(self.state("--repo", str(repo), "status").stdout)
-        self.assertEqual((fields["RECONCILED_HEAD"], fields["REPO_DRIFT"]), (c1, "none"))
+        repo, c1 = self.make_repo()
+        (repo / "src" / "storage" / "index.txt").write_text("storage v2\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "second commit")
+        saved = self.state_json("save", "--repo", str(repo), "save at c2")
+
+        git(repo, "reset", "-q", "--hard", c1)
+        (repo / "src" / "storage" / "index.txt").write_text("uncommitted\n", encoding="utf-8")
+        s = self.state_json("status", "--repo", str(repo / "src" / "auth"))
+        self.assertTrue(s["dirty"])
+        self.assertTrue(any("src/storage/index.txt" in ln for ln in s["dirty_files"]))
+        self.assertFalse(any("../storage/index.txt" in ln for ln in s["dirty_files"]))
+        self.assertEqual(s["drift"]["status"], "changed")
+        self.assertTrue(any("second commit" in ln for ln in s["drift"]["commits"]))
+
+        state_file = Path(saved["state_file"])
+        state_data = json.loads(state_file.read_text(encoding="utf-8"))
+        state_data[saved["repo_key"]]["head"] = "deadbeef" * 5
+        state_file.write_text(json.dumps(state_data) + "\n", encoding="utf-8")
+        s_bad = self.state_json("status", "--repo", str(repo))
+        self.assertEqual(s_bad["drift"]["status"], "changed")
+        self.assertTrue(s_bad["drift"]["commits"])
+
+        git(self.mentor_home, "config", "commit.gpgsign", "true")
+        git(self.mentor_home, "config", "gpg.program", "/nonexistent-gpg-binary")
+        self.assertEqual(self.state_json("save", "--repo", str(repo), "unsigned save")["status"], "committed")
 
     def test_installer_harnesses_init_home_idempotent_and_uninstall(self) -> None:
         fake_home = self.tmp / "fake-home"
@@ -167,8 +214,9 @@ class MentorTestCase(unittest.TestCase):
         for link in links:
             self.assertIn(str(link), out)
             self.assertTrue(link.is_symlink(), f"expected symlink at {link}")
-        self.assertTrue((fake_home / ".mentor" / ".git").is_dir())
+        self.assertTrue((fake_home / ".mentor" / ".git").exists())
         self.assertTrue((fake_home / ".mentor" / "competencies.md").is_file())
+        self.assertFalse((fake_home / ".mentor" / "state.json").exists())
 
         out2 = self.install(fake_home)
         for link in links:
@@ -184,6 +232,20 @@ class MentorTestCase(unittest.TestCase):
         self.assertTrue((custom_target / "lesson").is_symlink())
         self.assertFalse((custom_target / "mentor").exists())
         self.assertFalse((custom_target / "catchup").exists())
+
+        mentor_target = self.tmp / "mentor-skills"
+        out_mentor = self.install(fake_home, "--target", str(mentor_target), "--skill", "mentor")
+        self.assertIn("Including required sibling skill(s) for mentor: catchup, lesson", out_mentor)
+        for skill in ("mentor", "catchup", "lesson"):
+            self.assertTrue((mentor_target / skill).is_symlink(), f"expected symlink for {skill}")
+
+        rel_target = self.tmp / "rel-skills"
+        rel_target.mkdir()
+        rel_link = rel_target / "lesson"
+        os.symlink(os.path.relpath(ROOT_DIR / "skills" / "lesson", rel_target), rel_link)
+        self.assertIn(f"Already linked: {rel_link}", self.install(fake_home, "--target", str(rel_target), "--skill", "lesson"))
+        self.assertIn(f"Removed: {rel_link}", self.install(fake_home, "--target", str(rel_target), "--skill", "lesson", "--uninstall"))
+        self.assertFalse(rel_link.is_symlink() or rel_link.exists())
 
 
 if __name__ == "__main__":
