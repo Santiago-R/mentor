@@ -9,12 +9,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
+import time
+import webbrowser
+from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -46,6 +52,8 @@ except ImportError as exc:
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
 MAX_FILE_BYTES = 512 * 1024
+MAX_HISTORY_ENTRIES = 15
+DEFAULT_IDLE_TIMEOUT_SECONDS = 1200.0
 ASSETS_DIR = Path(__file__).resolve().with_name("workspace")
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -165,20 +173,111 @@ def user_css_path() -> Path:
     return mentor_home / "lesson.css"
 
 
-def create_app(repo_root: Path, lesson_file: Path) -> Starlette:
-    lesson_file = lesson_file.resolve()
+def history_file_path(repo_root: Path) -> Path:
+    override = os.environ.get("MENTOR_CACHE_DIR")
+    if override:
+        cache_root = Path(override).expanduser()
+    elif os.name == "nt":
+        cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "mentor"
+    else:
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mentor"
+    safe_name = "".join(c if c.isalnum() or c in "._-" else "-" for c in repo_root.name.lower()).strip("-.") or "repo"
+    digest = hashlib.sha256(str(repo_root.resolve()).encode("utf-8")).hexdigest()[:12]
+    return cache_root / "lessons" / f"{safe_name}--{digest}.json"
+
+
+def read_history(path: Path) -> list[dict[str, Any]]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [
+                e for e in raw
+                if isinstance(e, dict)
+                and isinstance(e.get("id"), str)
+                and isinstance(e.get("title"), str)
+                and isinstance(e.get("lesson"), dict)
+            ]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return []
+
+
+def record_history(path: Path, lesson: dict[str, Any] | None) -> tuple[list[dict[str, Any]], str]:
+    entries = read_history(path)
+    if not lesson or (not lesson.get("title") and not lesson.get("steps")):
+        return entries, ""
+    title = str(lesson.get("title") or "Lesson").strip() or "Lesson"
+    norm = title.lower()
+    saved_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    existing = next((e for e in entries if e["title"].strip().lower() == norm), None)
+    entry_id = existing["id"] if existing else str(time.time_ns())
+    updated = [e for e in entries if e["id"] != entry_id]
+    updated.insert(0, {"id": entry_id, "title": title, "savedAt": saved_at, "lesson": lesson})
+    updated = updated[:MAX_HISTORY_ENTRIES]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+    return updated, entry_id
+
+
+def history_meta(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [
+        {"id": e["id"], "title": e["title"], "savedAt": str(e.get("savedAt") or "")}
+        for e in entries
+    ]
+
+
+def create_app(
+    repo_root: Path,
+    lesson_file: Path | None,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
+    on_idle: Callable[[], None] | None = None,
+) -> Starlette:
+    resolved_lesson_file = lesson_file.resolve() if lesson_file is not None else None
+    history_path = history_file_path(repo_root)
+    if resolved_lesson_file is not None:
+        initial_lesson, _ = read_lesson_json(resolved_lesson_file)
+        if initial_lesson is not None:
+            record_history(history_path, initial_lesson)
     pygments_css = build_pygments_css()
     shutdown_event = asyncio.Event()
+    active_sse = 0
+    last_activity = time.monotonic()
+
+    def touch_activity() -> None:
+        nonlocal last_activity
+        last_activity = time.monotonic()
+
+    async def watch_idle() -> None:
+        interval = min(15.0, max(0.05, idle_timeout / 4.0))
+        while not shutdown_event.is_set():
+            await asyncio.sleep(interval)
+            if active_sse == 0 and (time.monotonic() - last_activity) >= idle_timeout:
+                if on_idle is not None:
+                    on_idle()
+                return
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
+        idle_task = asyncio.create_task(watch_idle()) if (idle_timeout > 0 and on_idle is not None) else None
         try:
             yield
         finally:
             shutdown_event.set()
+            if idle_task is not None:
+                idle_task.cancel()
+                try:
+                    await idle_task
+                except asyncio.CancelledError:
+                    pass
 
     def static_file_route(filename: str):
         async def endpoint(_request: Request) -> FileResponse:
+            touch_activity()
             return FileResponse(ASSETS_DIR / filename, headers=NO_STORE)
         return endpoint
 
@@ -193,11 +292,59 @@ def create_app(repo_root: Path, lesson_file: Path) -> Starlette:
             body = b""
         return Response(body, media_type="text/css; charset=utf-8", headers=NO_STORE)
 
-    async def get_lesson(_request: Request) -> JSONResponse:
-        lesson, err = read_lesson_json(lesson_file)
+    async def get_history(_request: Request) -> JSONResponse:
+        touch_activity()
+        entries = await asyncio.to_thread(read_history, history_path)
+        return JSONResponse(
+            {"history": history_meta(entries), "activeHistoryId": entries[0]["id"] if entries else ""},
+            headers=NO_STORE,
+        )
+
+    async def get_lesson(request: Request) -> JSONResponse:
+        touch_activity()
+        all_files = await asyncio.to_thread(list_repo_files, repo_root)
+        entry_id = request.query_params.get("id", "")
+        if entry_id:
+            entries = await asyncio.to_thread(read_history, history_path)
+            entry = next((e for e in entries if e["id"] == entry_id), None)
+            if entry is None:
+                return JSONResponse({"error": "Lesson not found"}, status_code=HTTPStatus.NOT_FOUND)
+            return JSONResponse(
+                {
+                    "lesson": entry["lesson"],
+                    "activeHistoryId": entry["id"],
+                    "history": history_meta(entries),
+                    "allFiles": all_files,
+                    "repoName": repo_root.name,
+                },
+                headers=NO_STORE,
+            )
+
+        if resolved_lesson_file is None:
+            entries = await asyncio.to_thread(read_history, history_path)
+            latest = entries[0] if entries else None
+            return JSONResponse(
+                {
+                    "lesson": latest["lesson"] if latest else {},
+                    "activeHistoryId": latest["id"] if latest else "",
+                    "history": history_meta(entries),
+                    "allFiles": all_files,
+                    "repoName": repo_root.name,
+                },
+                headers=NO_STORE,
+            )
+
+        lesson, err = read_lesson_json(resolved_lesson_file)
+        if lesson is not None:
+            entries, active_id = await asyncio.to_thread(record_history, history_path, lesson)
+        else:
+            entries = await asyncio.to_thread(read_history, history_path)
+            active_id = ""
         payload: dict[str, Any] = {
             "lesson": lesson or {},
-            "allFiles": await asyncio.to_thread(list_repo_files, repo_root),
+            "activeHistoryId": active_id,
+            "history": history_meta(entries),
+            "allFiles": all_files,
             "repoName": repo_root.name,
         }
         if err:
@@ -205,6 +352,7 @@ def create_app(repo_root: Path, lesson_file: Path) -> Starlette:
         return JSONResponse(payload, headers=NO_STORE)
 
     async def get_file(request: Request) -> JSONResponse:
+        touch_activity()
         rel = request.query_params.get("path", "")
         if not rel:
             return JSONResponse({"error": "forbidden"}, status_code=HTTPStatus.FORBIDDEN)
@@ -228,6 +376,7 @@ def create_app(repo_root: Path, lesson_file: Path) -> Starlette:
         return JSONResponse({"path": rel_posix, "htmlLines": html_lines}, headers=NO_STORE)
 
     async def get_diff(request: Request) -> JSONResponse:
+        touch_activity()
         spec = request.query_params.get("spec", "")
         rel = request.query_params.get("path", "")
         diff_text, err, rel_posix, status = await asyncio.to_thread(run_git_diff, repo_root, spec, rel)
@@ -237,27 +386,39 @@ def create_app(repo_root: Path, lesson_file: Path) -> Starlette:
 
     async def get_events(request: Request) -> EventSourceResponse:
         async def event_generator():
-            yield ServerSentEvent(comment="connected")
-            watch_dir = lesson_file.parent
-            while not watch_dir.is_dir():
-                if shutdown_event.is_set() or await request.is_disconnected():
+            nonlocal active_sse
+            active_sse += 1
+            touch_activity()
+            try:
+                yield ServerSentEvent(comment="connected")
+                if resolved_lesson_file is None:
+                    while not shutdown_event.is_set() and not await request.is_disconnected():
+                        await asyncio.sleep(1.0)
                     return
-                await asyncio.sleep(0.5)
-            async for changes in watchfiles.awatch(
-                watch_dir,
-                recursive=False,
-                watch_filter=None,
-                debounce=150,
-                step=50,
-                stop_event=shutdown_event,
-            ):
-                if await request.is_disconnected():
-                    return
-                if not any(Path(changed).resolve() == lesson_file for _, changed in changes):
-                    continue
-                lesson, _ = read_lesson_json(lesson_file)
-                if lesson is not None:
-                    yield ServerSentEvent(data=json.dumps(lesson, separators=(",", ":")), event="lesson")
+                watch_dir = resolved_lesson_file.parent
+                while not watch_dir.is_dir():
+                    if shutdown_event.is_set() or await request.is_disconnected():
+                        return
+                    await asyncio.sleep(0.5)
+                async for changes in watchfiles.awatch(
+                    watch_dir,
+                    recursive=False,
+                    watch_filter=None,
+                    debounce=150,
+                    step=50,
+                    stop_event=shutdown_event,
+                ):
+                    if await request.is_disconnected():
+                        return
+                    if not any(Path(changed).resolve() == resolved_lesson_file for _, changed in changes):
+                        continue
+                    lesson, _ = read_lesson_json(resolved_lesson_file)
+                    if lesson is not None:
+                        await asyncio.to_thread(record_history, history_path, lesson)
+                        yield ServerSentEvent(data=json.dumps(lesson, separators=(",", ":")), event="lesson")
+            finally:
+                active_sse -= 1
+                touch_activity()
 
         return EventSourceResponse(event_generator(), ping=15, sep="\n", headers=NO_STORE)
 
@@ -268,6 +429,7 @@ def create_app(repo_root: Path, lesson_file: Path) -> Starlette:
         Route("/pygments.css", get_pygments_css),
         Route("/user.css", get_user_css),
         Route("/api/lesson", get_lesson),
+        Route("/api/history", get_history),
         Route("/api/file", get_file),
         Route("/api/diff", get_diff),
         Route("/events", get_events),
@@ -281,9 +443,16 @@ def main(argv: list[str] | None = None) -> None:
         prog="lesson-workspace.py",
         description="Serve a read-only local Lesson Workspace over 127.0.0.1.",
     )
-    parser.add_argument("--repo", required=True, metavar="PATH", help="Target repository root")
-    parser.add_argument("--lesson-file", required=True, metavar="PATH", help="Lesson JSON file path")
+    parser.add_argument("--repo", default=".", metavar="PATH", help="Target repository root (default: current directory)")
+    parser.add_argument("--lesson-file", default=None, metavar="PATH", help="Lesson JSON file path (omit to open the latest cached lesson)")
     parser.add_argument("--port", type=int, default=0, help="Localhost port (default: 0 for ephemeral)")
+    parser.add_argument("--open", action="store_true", help="Open the workspace URL in the default browser")
+    parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=DEFAULT_IDLE_TIMEOUT_SECONDS,
+        help="Shut down after this many idle seconds with no open clients (0 disables; default: 1200)",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo).resolve()
@@ -291,19 +460,35 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Error: repository path is not a directory: {repo_root}", file=sys.stderr)
         sys.exit(1)
 
-    app = create_app(repo_root, Path(args.lesson_file))
+    server_holder: list[uvicorn.Server] = []
+
+    def trigger_idle_shutdown() -> None:
+        if server_holder:
+            server_holder[0].should_exit = True
+
+    lesson_path = Path(args.lesson_file) if args.lesson_file else None
+    app = create_app(repo_root, lesson_path, idle_timeout=args.idle_timeout, on_idle=trigger_idle_shutdown)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", args.port))
     sock.listen(128)
     port = sock.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/"
 
     print(f"LESSON_WORKSPACE_PORT={port}", flush=True)
-    print(f"LESSON_WORKSPACE_URL=http://127.0.0.1:{port}/", flush=True)
+    print(f"LESSON_WORKSPACE_URL={url}", flush=True)
+    timer: threading.Timer | None = None
+    if args.open:
+        timer = threading.Timer(0.2, webbrowser.open, args=[url])
+        timer.daemon = True
+        timer.start()
     try:
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+        server_holder.append(server)
         server.run(sockets=[sock])
     finally:
+        if timer is not None:
+            timer.cancel()
         sock.close()
 
 

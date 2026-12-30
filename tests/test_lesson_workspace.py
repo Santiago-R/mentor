@@ -78,7 +78,7 @@ class MentorWorkspaceTestCase(unittest.TestCase):
                 "--port",
                 "0",
             ],
-            env={**os.environ, "MENTOR_HOME": str(self.mentor_home)},
+            env={**os.environ, "MENTOR_HOME": str(self.mentor_home), "MENTOR_CACHE_DIR": str(self.tmp / "cache")},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -256,6 +256,80 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         self.assertEqual(received.get("event"), "lesson")
         self.assertEqual(json.loads(received["data"])["title"], "Atomic Updated Walkthrough")
         self.assertEqual(self.get_json("/api/lesson")["lesson"]["title"], "Atomic Updated Walkthrough")
+
+    def test_idle_auto_exit(self) -> None:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(WORKSPACE_PY),
+                "--repo",
+                str(self.repo),
+                "--lesson-file",
+                str(self.lesson_file),
+                "--port",
+                "0",
+                "--idle-timeout",
+                "0.4",
+            ],
+            env={**os.environ, "MENTOR_HOME": str(self.mentor_home), "MENTOR_CACHE_DIR": str(self.tmp / "cache")},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: self._stop_server(proc))
+        assert proc.stdout is not None
+        port_line = proc.stdout.readline().strip()
+        self.assertTrue(port_line.startswith("LESSON_WORKSPACE_PORT="), f"unexpected stdout: {port_line!r}")
+        self.assertEqual(proc.wait(timeout=4), 0)
+
+    def test_lesson_history_persists_deduplicates_and_recovers(self) -> None:
+        first = self.get_json("/api/lesson")
+        self.assertEqual(len(first["history"]), 1)
+        first_id = first["activeHistoryId"]
+        self.assertEqual(first["history"][0]["title"], "Sample Walkthrough")
+
+        second = {**self.initial_lesson, "title": "Second Walkthrough", "subtitle": "v1"}
+        self.lesson_file.write_text(json.dumps(second), encoding="utf-8")
+        second_payload = self.get_json("/api/lesson")
+        self.assertEqual([h["title"] for h in second_payload["history"]], ["Second Walkthrough", "Sample Walkthrough"])
+
+        refined = {**second, "subtitle": "v2"}
+        self.lesson_file.write_text(json.dumps(refined), encoding="utf-8")
+        refined_payload = self.get_json("/api/lesson")
+        self.assertEqual(len(refined_payload["history"]), 2)
+        self.assertEqual(refined_payload["lesson"]["subtitle"], "v2")
+
+        recovered = self.get_json(f"/api/lesson?id={quote(first_id)}")
+        self.assertEqual(recovered["lesson"]["title"], "Sample Walkthrough")
+        self.assertEqual(recovered["activeHistoryId"], first_id)
+
+        restarted_proc, _, restarted_base = self._start_server(self.repo)
+        self.addCleanup(lambda: self._stop_server(restarted_proc))
+        hist = self.get_json("/api/history", restarted_base)
+        self.assertEqual([h["title"] for h in hist["history"]], ["Second Walkthrough", "Sample Walkthrough"])
+
+    def test_optional_lesson_file_serves_latest_cached_lesson(self) -> None:
+        self.get_json("/api/lesson")
+        proc = subprocess.Popen(
+            [sys.executable, str(WORKSPACE_PY), "--repo", str(self.repo), "--port", "0"],
+            env={**os.environ, "MENTOR_HOME": str(self.mentor_home), "MENTOR_CACHE_DIR": str(self.tmp / "cache")},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: self._stop_server(proc))
+        assert proc.stdout is not None
+        port = int(proc.stdout.readline().strip().split("=", 1)[1])
+        proc.stdout.readline()
+        base = f"http://127.0.0.1:{port}"
+
+        payload = self.get_json("/api/lesson", base)
+        self.assertEqual(payload["lesson"]["title"], "Sample Walkthrough")
+        self.assertEqual(len(payload["history"]), 1)
+        with urlopen(f"{base}/events", timeout=3) as resp:
+            self.assertEqual(resp.readline().decode("utf-8").strip(), ": connected")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ Here `<skill-dir>` is the directory containing this `SKILL.md`. Use `python` ins
 {
   "title": "Short lesson title",
   "subtitle": "One-sentence scope of this walkthrough",
+  "nodesLabel": "Jump to",
   "activeStepId": "step-1",
   "focusedFiles": [
     { "path": "src/entry.py", "label": "entry.py", "role": "Entry point" }
@@ -49,7 +50,7 @@ Here `<skill-dir>` is the directory containing this `SKILL.md`. Use `python` ins
 }
 ```
 
-Set `"diff"` on a step or node (`"working"`, `"staged"`, or a Git range like `"HEAD~1..HEAD"`) to show an interactive unified/side-by-side diff via `diff2html` (optional `file` filters the diff to one path). Code files are syntax-highlighted server-side via Pygments. Optional UI labels: `nodesLabel` (root or step), `allFilesLabel`, `kicker`, and `lang`.
+Set `"diff"` on a step or node (`"working"`, `"staged"`, or a Git range like `"HEAD~1..HEAD"`) to show an interactive unified/side-by-side diff via `diff2html` (optional `file` filters the diff to one path). Use normal file view for untracked files. Code files are syntax-highlighted server-side via Pygments. Optional UI labels: `nodesLabel` (root or step), `allFilesLabel`, `kicker`, and `lang`.
 
 3. Start the workspace server in the background once per session:
 
@@ -57,11 +58,13 @@ Set `"diff"` on a step or node (`"working"`, `"staged"`, or a Git range like `"H
 python3 <skill-dir>/scripts/lesson-workspace.py --repo <repo-root> --lesson-file <lesson-json>
 ```
 
+To reopen past cached lessons without generating a new one (e.g., `/lesson show`), omit `--lesson-file` and open the reported port/URL.
+
 4. Read `LESSON_WORKSPACE_PORT=` (and `LESSON_WORKSPACE_URL=`) from stdout and open the workspace once:
    - If your harness provides a preview or browser-pane tool (such as `preview_open`), open the reported port/URL there.
    - Otherwise share `http://127.0.0.1:<port>/` for the user's browser.
 
-5. On later turns, overwrite `<lesson-json>` with updated steps or `activeStepId`. The server streams changes over SSE and refreshes live without restarting.
+5. On later turns, overwrite `<lesson-json>` with updated steps or `activeStepId`. The server streams changes over SSE and refreshes live without restarting. Verify the preview pane/tab is still open (reopen it if closed) so the user sees the update.
 
 ## Guidelines
 

@@ -1,4 +1,6 @@
 let lesson = null;
+let lessonHistory = [];
+let activeHistoryId = "";
 let allFiles = [];
 let activeStepId = null;
 let activeNodeIdx = -1;
@@ -107,7 +109,7 @@ function renderStepBody() {
   summaryEl.textContent = step.summary || "";
   summaryEl.style.display = step.summary ? "block" : "none";
   const nodes = Array.isArray(step.nodes) ? step.nodes : [];
-  const nodesLabel = step.nodesLabel || (lesson && lesson.nodesLabel) || "";
+  const nodesLabel = step.nodesLabel ?? (lesson && lesson.nodesLabel) ?? "Jump to";
   labelEl.textContent = nodesLabel;
   labelEl.style.display = (nodes.length && nodesLabel) ? "block" : "none";
   nodes.forEach((node, idx) => {
@@ -350,16 +352,62 @@ function applyLesson(nextLesson, errorMsg) {
   }
 }
 
+function renderHistorySelect() {
+  const sel = document.getElementById("history-select");
+  if (!sel) return;
+  if (lessonHistory.length <= 1) {
+    sel.style.display = "none";
+    sel.innerHTML = "";
+    return;
+  }
+  sel.style.display = "inline-block";
+  sel.innerHTML = "";
+  lessonHistory.forEach(entry => {
+    const opt = document.createElement("option");
+    opt.value = entry.id;
+    opt.textContent = entry.title;
+    if (entry.id === activeHistoryId) opt.selected = true;
+    sel.appendChild(opt);
+  });
+}
+
+async function refreshHistory() {
+  const res = await fetch("/api/history");
+  if (!res.ok) return;
+  const data = await res.json();
+  lessonHistory = Array.isArray(data.history) ? data.history : [];
+  if (typeof data.activeHistoryId === "string") activeHistoryId = data.activeHistoryId;
+  renderHistorySelect();
+}
+
+async function loadHistoryLesson(entryId) {
+  if (!entryId) return;
+  const res = await fetch(`/api/lesson?id=${encodeURIComponent(entryId)}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  allFiles = Array.isArray(data.allFiles) ? data.allFiles : [];
+  lessonHistory = Array.isArray(data.history) ? data.history : [];
+  activeHistoryId = typeof data.activeHistoryId === "string" ? data.activeHistoryId : entryId;
+  renderHistorySelect();
+  applyLesson(data.lesson, data.error || "");
+}
+
 async function refreshLesson() {
   const res = await fetch("/api/lesson");
   if (!res.ok) return;
   const data = await res.json();
   allFiles = Array.isArray(data.allFiles) ? data.allFiles : [];
-  document.getElementById("repo-name").textContent = data.repoName || "";
+  lessonHistory = Array.isArray(data.history) ? data.history : [];
+  activeHistoryId = typeof data.activeHistoryId === "string" ? data.activeHistoryId : "";
+  renderHistorySelect();
   applyLesson(data.lesson, data.error || "");
 }
 
 async function init() {
+  document.getElementById("history-select").addEventListener("change", ev => {
+    loadHistoryLesson(ev.target.value).catch(() => {});
+  });
+
   document.getElementById("diff-format-btn").addEventListener("click", () => {
     diffOutputFormat = diffOutputFormat === "line-by-line" ? "side-by-side" : "line-by-line";
     if (currentRender && currentRender.diff) renderCodeBody(currentRender);
@@ -401,6 +449,7 @@ async function init() {
     try {
       const parsed = JSON.parse(ev.data);
       applyLesson(parsed, "");
+      refreshHistory().catch(() => {});
     } catch {
       refreshLesson().catch(() => {});
     }
