@@ -14,7 +14,7 @@ Mentor records durable cross-repository skills separately from ephemeral project
 
 Disagreement with the code often signals a gap between the current implementation and the developer's vision rather than a misunderstanding. Mentor explains what the repository does today without assuming what it should do. It records vision disagreements separately from knowledge gaps.
 
-Mentor ships as an installable global skill pack with a harness-agnostic core (`skills/mentor/SKILL.md`), small per-harness adapters (`skills/mentor/references/harnesses/`), and a minimal state script. It works across local harnesses and uses richer surfaces when available. In T3 Code, those surfaces include interactive HTML visuals, shared browser preview, clickable file links, worktrees, and async `delegate_task` orchestration.
+Mentor ships as an installable global skill pack with a harness-agnostic core (`skills/mentor/SKILL.md`), small per-harness adapters (`skills/mentor/references/harnesses/`), and two minimal scripts (`mentor-state.py` and `mentor-workspace.py`). Across local harnesses, chat pairs with a read-only local Lesson Workspace. T3 Code opens it in the Preview pane, while other harnesses share a localhost URL for your browser. T3 Code orchestration also supports Git worktrees and async `delegate_task` handoffs.
 
 The mentor treats the target repository as strictly read-only and explores local files directly without research subagents. It leans on existing repository documentation (`README.md` and docs) rather than duplicating them into static lesson files. When a change is ready to build, the mentor passes a self-contained specification prompt to the coding subagent or prints a fenced prompt fallback.
 
@@ -22,7 +22,7 @@ All Mentor state lives outside target repositories in a single personal Git repo
 
 ## Artifacts and Workflow
 
-The target repository is the primary source material. Lessons happen as direct, interactive conversations where the mentor leads with the point and discloses progressively. The mentor guides discovery with focused `file:line` references, hints, and pedagogical questions. It includes diagrams, tables, diffs, or harness-native visuals when they clarify the current step.
+The target repository is the primary source material. Lessons happen as direct, interactive conversations where the mentor leads with the point and discloses progressively. The mentor guides discovery with focused `file:line` references, hints, and pedagogical questions. It also uses the local Lesson Workspace, tables, or diffs to clarify the current step.
 
 Per-repository state in `~/.mentor/repos/<repo-key>/` holds two files. `graph.md` stores a coarse map of major subsystems and entry points plus the last `reconciled_head` in frontmatter. The mentor seeds `graph.md` lazily on first use and keeps it high-level enough to survive routine refactoring. `knowledge.md` records current understanding of the project, open questions, and vision disagreements. Tier 1 cross-repository skills live in `~/.mentor/competencies.md`. Pedagogical questions guide discovery during real work. The developer's answers provide natural evidence for sparse updates to `knowledge.md` and `competencies.md` without flashcard drills or artificial quizzes.
 

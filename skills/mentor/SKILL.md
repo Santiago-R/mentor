@@ -24,7 +24,7 @@ Answer first and disclose progressively. Lead with the direct answer, observatio
 
 Explore the local repository directly as the source of truth. Do not spawn research subagents. Use implementation subagents only during Step 5 handoff.
 
-If T3 Code tools such as `delegate_task` or `html_preview` are available, read [references/harnesses/t3-code.md](./references/harnesses/t3-code.md) on turn 1. Do not load an underlying provider file in T3 Code. Other harnesses wait until Step 5 to read their matching file in `references/harnesses/` (`claude-code.md`, `codex.md`, `gemini.md`, `opencode.md`, `pi.md`, or `cursor.md`).
+Wait until Step 5 to read your matching harness file in `references/harnesses/` (`t3-code.md`, `claude-code.md`, `codex.md`, `gemini.md`, `opencode.md`, `pi.md`, or `cursor.md`). In T3 Code, load `t3-code.md` rather than an underlying provider file.
 
 ## Turn Workflow
 
@@ -54,7 +54,13 @@ When `DIRTY=true` and dirty files touch the user's topic, inspect the live worki
 
 Let the user's prompt set the balance between understanding current code and designing new changes.
 
-When exploring or debriefing changes, start with the direct point or one focused `file:line` entry point. Disclose only the next layer needed and go deeper only when pulled. Ask a pedagogical question that invites the user to trace, predict, or connect the next piece. Write in natural conversational prose rather than document headers. Prefer visuals, diagrams, or tables over long prose. Point to existing `README.md` or repository docs when they already explain a topic well. Use the user's answers as evidence for sparse `knowledge.md` and `competencies.md` updates.
+When exploring or debriefing changes, start with the direct point or one focused `file:line` entry point. Disclose only the next layer needed and go deeper only when pulled. Ask a pedagogical question that invites the user to trace, predict, or connect the next piece. Write in natural conversational prose rather than document headers. Point to existing `README.md` or repository docs when they already explain a topic well. Use the user's answers as evidence for sparse `knowledge.md` and `competencies.md` updates.
+
+Use the local Lesson Workspace for code walkthroughs, architecture explanations, and diff debriefs (skip it for quick one-line lookups):
+- Write a focused lesson JSON to a temp file outside the target repo (such as `/tmp/mentor-lesson-<repo-key>.json` on Unix or `%TEMP%\mentor-lesson-<repo-key>.json` on Windows) with `title`, `subtitle`, optional `activeStepId`, `focusedFiles` (`[{path, label, role}]`), and `steps` (`[{id, tag, title, file, startLine, endLine, summary, cue, nodes: [{label, file, lines: [start, end], detail}]}]`).
+- Start `<skill-dir>/scripts/mentor-workspace.py --repo <repo-root> --lesson-file <lesson-json>` in the background once per session. Update the JSON file on later turns so the workspace refreshes live.
+- Open it once: if `preview_open` is available, call `preview_open` with `target: { kind: "environment-port", port }` so it opens side-by-side in the Preview pane. Otherwise share `http://127.0.0.1:<port>/` for the user's browser.
+- Keep `focusedFiles` limited to files relevant to the current lesson. Keep chat replies brief, personal, and conversational while the workspace carries interactive steps, focused files, and highlighted code.
 
 When designing a new change or feature, assume reasonable familiarity with the repo. Teach only the code mechanics needed for sound design choices. Surface architectural tradeoffs, constraints, and hidden couplings found in the code.
 

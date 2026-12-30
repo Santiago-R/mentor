@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mentor Lesson Workspace</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="workspace">
+    <section class="lesson-pane">
+      <header class="lesson-head">
+        <div class="lesson-kicker">
+          <span class="live-dot"></span>
+          <span>Mentor Lesson Workspace</span>
+          <span class="repo-badge" id="repo-name"></span>
+        </div>
+        <h1 class="lesson-title" id="lesson-title">Loading lesson...</h1>
+        <p class="lesson-sub" id="lesson-sub"></p>
+      </header>
+      <div class="lesson-scroll">
+        <div class="step-tabs" id="step-tabs"></div>
+        <div class="step-summary" id="step-summary" style="display:none"></div>
+        <div class="nodes-label" id="nodes-label" style="display:none">Click a concept to jump and highlight code</div>
+        <div id="node-list"></div>
+      </div>
+    </section>
+
+    <section class="code-pane">
+      <div class="file-strip" id="file-strip"></div>
+      <div class="code-meta">
+        <span class="code-path" id="code-path">Select a step or file</span>
+        <span class="range-badge" id="range-badge" style="display:none"></span>
+      </div>
+      <div class="cue-strip" id="cue-strip"></div>
+      <div class="code-scroll" id="code-scroll">
+        <table class="code-table"><tbody id="code-body"></tbody></table>
+      </div>
+    </section>
+  </div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js" integrity="sha384-RH2xi4eIQ/gjtbs9fUXM68sLSi99C7ZWBRX1vDrVv6GQXRibxXLbwO2NGZB74MbU" crossorigin="anonymous" defer></script>
+<script src="/app.js" defer></script>
+</body>
+</html>

@@ -17,7 +17,7 @@ Mentor closes the loop in your workflow:
 3. Hand off a self-contained specification prompt to your harness's coding subagent, which leaves edits uncommitted in your working tree.
 4. Inspect and debrief the uncommitted diff with Mentor before you commit.
 
-Mentor works across T3 Code, Claude Code, Codex, Cursor, Gemini/Antigravity, OpenCode, and Pi. In T3 Code, it also uses interactive HTML visuals, clickable file links, and the shared browser preview.
+Mentor works across T3 Code, Claude Code, Codex, Cursor, Gemini/Antigravity, OpenCode, and Pi. Walkthroughs and diff debriefs open a read-only local Lesson Workspace with interactive steps and syntax-highlighted code. T3 Code opens it in the side-by-side Preview pane. Other harnesses share its localhost URL for your browser.
 
 ## Installation
 
@@ -57,11 +57,10 @@ See [docs/foundation.md](./docs/foundation.md) for the design principles and rat
 
 ## Testing
 
-Run the automated test suite for `mentor-state.py` and `install.py` against isolated temporary repositories:
+Run the automated test suite for `mentor-state.py`, `mentor-workspace.py`, and `install.py` against isolated temporary repositories:
 
 ```bash
-./tests/test_mentor_state.py
-# or: python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests
 ```
 
 ## License
