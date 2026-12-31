@@ -25,16 +25,48 @@ The script returns read-only JSON with `competencies_file`, `repo_file`, `initia
 
 ## 2. Load and Reconcile
 
-- `initialized` is `false`: Read `competencies_file` if non-empty. Briefly orient yourself in the repo (README, layout, entry points relevant to the user's topic) without reading in excess. Create `repo_file` (following [references/state-format.md](./references/state-format.md)) only when there is understanding, a gap, or a design disagreement worth keeping.
+- `initialized` is `false`: Read `competencies_file` if non-empty. Briefly orient yourself in the repo (README, layout, entry points relevant to the user's topic) without reading in excess. Create `repo_file` only when there is understanding, a gap, or a design disagreement worth keeping.
 - `initialized` is `true`: Load `competencies_file` and `repo_file` if not yet in context.
-- `drift.status` is `"changed"`: Review `drift.diff_stat` and `drift.commits`. Prune outdated notes in `repo_file` if tracked assumptions shifted, and briefly flag updated `file:line` references when recent commits touch the current topic. Stay silent about unrelated drift unless the user asked for a catchup summary.
+- `drift.status` is `"changed"`: Review `drift.diff_stat` and `drift.commits` (prefixed `<` dropped / `>` added when branches diverged). Prune outdated notes in `repo_file` if tracked assumptions shifted, and briefly flag updated `file:line` references when recent commits touch the current topic. Stay silent about unrelated drift unless the user asked for a catchup summary.
 - `dirty` is `true`: When `dirty_files` touch the current topic, inspect the live working tree and `git diff` so explanations match current code.
 
 ## 3. Update Memory Sparsely and Save
 
-Write to `repo_file` or `competencies.md` only when new evidence appears: a demonstrated mental model (not just "got it"), a resolved or newly surfaced gap, a durable cross-repo skill, or a vision disagreement. Prune outdated entries rather than appending history logs. Follow the formats in [references/state-format.md](./references/state-format.md).
+Write to `repo_file` or `competencies.md` only when new evidence appears: a demonstrated mental model (not just "got it"), a resolved or newly surfaced gap, a durable cross-repo skill, or a vision disagreement. Prune outdated entries rather than appending history logs.
 
-Whenever you edit notes or finish reconciling drift, run `save` once to record current committed `HEAD` in `state.json` and commit `$MENTOR_HOME` quietly:
+Repository notes (`repo_file`):
+
+```markdown
+# <RepoName> Notes
+
+Current Understanding:
+- `<Subsystem/Topic>`: <concise note on what the user grasps and at what depth>
+
+Open Questions and Gaps:
+- `<Topic>` (`path/to/file.ts:42`): <unresolved question or area flagged to explore>
+
+Vision Disagreements:
+- `<Area>` (`path/to/file.ts:10`): Current code does X; user wants Y (status: open, handed off, or resolved).
+```
+
+General competencies (`competencies_file`, cross-repo skills only):
+
+```markdown
+# General Competencies
+
+Durable cross-repository technical understanding and mental models. Keep entries concise and evidence-based.
+
+Solid:
+- `<Concept/Domain>`: <short evidence-based note>
+
+Developing:
+- `<Concept/Domain>`: <current mental model and nuance being built>
+
+Learning Goals:
+- `<Concept/Domain>`: <explicitly stated interest or recurring theme>
+```
+
+Whenever you edit notes or finish reconciling drift, run `save` once to record current committed `HEAD` in `state.json` (when `repo_file` exists) and commit `$MENTOR_HOME` quietly:
 
 ```bash
 python3 <skill-dir>/scripts/catchup-state.py save [--repo <path>] "<brief summary>"

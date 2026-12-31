@@ -3,13 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
 <title>Lesson</title>
-<link rel="stylesheet" href="/pygments.css" />
+<link rel="stylesheet" href="/vendor/hljs-light.min.css" />
 <link rel="stylesheet" href="/vendor/hljs-dark.min.css" media="(prefers-color-scheme: dark)" />
-<link rel="stylesheet" href="/vendor/hljs-light.min.css" media="(prefers-color-scheme: light)" />
 <link rel="stylesheet" href="/vendor/diff2html.min.css" />
 <link rel="stylesheet" href="/style.css" />
-<link rel="stylesheet" href="/user.css" />
 </head>
 <body>
   <div class="workspace">
@@ -18,32 +17,32 @@
         <div class="lesson-kicker">
           <span class="live-dot"></span>
           <span id="lesson-kicker">Lesson</span>
-          <select class="history-select" id="history-select" aria-label="Lesson history" style="display:none"></select>
+          <select class="history-select" id="history-select" aria-label="Lesson history" hidden></select>
         </div>
         <h1 class="lesson-title" id="lesson-title">Loading lesson...</h1>
         <p class="lesson-sub" id="lesson-sub"></p>
       </header>
       <div class="lesson-scroll">
         <div class="step-tabs" id="step-tabs"></div>
-        <div class="step-summary" id="step-summary" style="display:none"></div>
-        <div class="nodes-label" id="nodes-label" style="display:none"></div>
+        <div class="step-summary" id="step-summary" hidden></div>
+        <div class="nodes-label" id="nodes-label" hidden></div>
         <div id="node-list"></div>
       </div>
     </section>
 
     <section class="code-pane">
-      <div class="file-strip" id="file-strip"></div>
+      <div class="file-strip" id="file-strip" hidden></div>
       <div class="code-meta">
         <span class="code-path" id="code-path"></span>
         <div class="code-meta-right">
-          <span class="range-badge" id="range-badge" style="display:none"></span>
-          <button id="diff-format-btn" class="diff-toggle" style="display:none" type="button">Split</button>
+          <span class="range-badge" id="range-badge" hidden></span>
+          <button id="diff-format-btn" class="diff-toggle" hidden type="button">Split</button>
         </div>
       </div>
-      <div class="cue-strip" id="cue-strip"></div>
+      <div class="cue-strip" id="cue-strip" hidden></div>
       <div class="code-scroll" id="code-scroll">
-        <table class="code-table" id="code-table"><tbody id="code-body"></tbody></table>
-        <div class="diff-view" id="diff-view" style="display:none"></div>
+        <div class="code-view" id="code-view"></div>
+        <div class="diff-view" id="diff-view" hidden></div>
       </div>
     </section>
   </div>

@@ -9,17 +9,17 @@ import os
 import shutil
 import subprocess
 import sys
-import tomllib
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import mentor_common as mc
 
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_ROOT = REPO_ROOT / "skills"
 STATE_SCRIPT = SKILLS_ROOT / "catchup" / "scripts" / "catchup-state.py"
-VENV_DIR = REPO_ROOT / ".venv"
 VENDOR_DIR = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor"
 SKILL_DEPS: dict[str, tuple[str, ...]] = {"mentor": ("catchup", "lesson")}
-REQUIRED_IMPORTS = ("pygments", "starlette", "sse_starlette", "uvicorn", "watchfiles")
 
 VENDOR_ASSETS = (
     (
@@ -57,9 +57,19 @@ HARNESSES = (
 
 
 def discover_targets(custom: list[str], home: Path) -> list[Path]:
-    if custom:
-        return [Path(t).expanduser() for t in custom]
-    return [home / dst for probe, dst in HARNESSES if (home / probe).is_dir()] or [home / ".agents/skills"]
+    candidates = (
+        [Path(t).expanduser() for t in custom]
+        if custom
+        else [home / dst for probe, dst in HARNESSES if (home / probe).is_dir()] or [home / ".agents/skills"]
+    )
+    seen: set[Path] = set()
+    deduped: list[Path] = []
+    for path in candidates:
+        key = path.resolve()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(path)
+    return deduped
 
 
 def discover_skills(selected: list[str], expand_deps: bool = True) -> list[Path]:
@@ -87,35 +97,27 @@ def discover_skills(selected: list[str], expand_deps: bool = True) -> list[Path]
 
 
 def ensure_venv() -> None:
-    venv_python = VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if venv_python.is_file():
-        probe = subprocess.run(
-            [str(venv_python), "-c", f"import {', '.join(REQUIRED_IMPORTS)}"],
-            capture_output=True,
-            check=False,
-        )
-        if probe.returncode == 0:
-            return
-    if shutil.which("uv"):
-        print(f"Syncing Python environment at {VENV_DIR} with uv...")
-        subprocess.run(["uv", "sync", "--project", str(REPO_ROOT), "--no-dev"], check=True)
-        return
-    print(f"Creating Python environment at {VENV_DIR} with venv/pip...")
-    subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    deps = list(pyproject["project"]["dependencies"])
-    subprocess.run([str(venv_python), "-m", "pip", "install", "-q", *deps], check=True)
+    if not shutil.which("uv"):
+        print("Error: uv is required. Install uv from https://docs.astral.sh/uv/ and re-run.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Syncing Python environment at {REPO_ROOT / '.venv'} with uv...")
+    subprocess.run(["uv", "sync", "--project", str(REPO_ROOT), "--frozen", "--no-dev"], check=True)
 
 
 def ensure_vendor_assets() -> None:
     VENDOR_DIR.mkdir(parents=True, exist_ok=True)
+    expected_names = {filename for filename, _, _ in VENDOR_ASSETS}
     for filename, url, expected_sha in VENDOR_ASSETS:
         dest = VENDOR_DIR / filename
         if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == expected_sha:
             continue
         print(f"Downloading {filename}...")
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            data = resp.read()
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                data = resp.read()
+        except (urllib.error.URLError, OSError) as exc:
+            print(f"Error: failed to download {filename} from {url}: {exc}", file=sys.stderr)
+            sys.exit(1)
         actual_sha = hashlib.sha256(data).hexdigest()
         if actual_sha != expected_sha:
             print(
@@ -123,46 +125,42 @@ def ensure_vendor_assets() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        dest.write_bytes(data)
+        try:
+            mc.write_bytes_atomic(dest, data)
+        except OSError as exc:
+            print(f"Error: failed to write {dest}: {exc}", file=sys.stderr)
+            sys.exit(1)
+
+    for entry in VENDOR_DIR.iterdir():
+        if entry.name not in expected_names:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink(missing_ok=True)
 
 
 def init_mentor_home(mentor_home: Path) -> None:
     env = {**os.environ, "MENTOR_HOME": str(mentor_home)}
-    subprocess.run([sys.executable, str(STATE_SCRIPT), "save", "--home-only", "init mentor home"], env=env, check=True)
-
-
-def _is_win_reparse(path: Path) -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        return bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x0400)
-    except OSError:
-        return False
+    subprocess.run([sys.executable, str(STATE_SCRIPT), "init"], env=env, check=True)
 
 
 def read_link(path: Path) -> str | None:
-    if path.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(path)) or _is_win_reparse(path):
-        return os.readlink(path)
-    return None
+    return os.readlink(path) if path.is_symlink() else None
 
 
 def points_to_src(dest: Path, existing: str, src: Path) -> bool:
-    if existing == str(src) or (os.name == "nt" and Path(existing.removeprefix("\\\\?\\")) == src):
-        return True
+    if os.name == "nt":
+        normalized = f"\\\\{existing[8:]}" if existing.startswith("\\\\?\\UNC\\") else existing.removeprefix("\\\\?\\")
+    else:
+        normalized = existing
     try:
-        return (dest.parent / existing).resolve() == src.resolve()
+        src_resolved = src.resolve()
+        candidate = Path(normalized)
+        if candidate.is_absolute():
+            return candidate.resolve() == src_resolved
+        return (dest.parent / candidate).resolve() == src_resolved
     except OSError:
         return False
-
-
-def remove_link(dest: Path) -> None:
-    if os.name == "nt":
-        try:
-            dest.unlink()
-        except OSError:
-            dest.rmdir()
-    else:
-        dest.unlink()
 
 
 def install_one(target_dir: Path, src: Path, force: bool) -> bool:
@@ -176,16 +174,11 @@ def install_one(target_dir: Path, src: Path, force: bool) -> bool:
         if not force:
             print(f"Error: {dest} points to {existing} (re-run with --force to replace).", file=sys.stderr)
             return False
-        remove_link(dest)
+        dest.unlink()
     elif dest.exists():
         print(f"Error: {dest} already exists as a regular file or directory; refusing to overwrite.", file=sys.stderr)
         return False
-    try:
-        os.symlink(src, dest, target_is_directory=True)
-    except OSError:
-        if os.name != "nt":
-            raise
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(dest), str(src)], check=True, capture_output=True)
+    os.symlink(src, dest, target_is_directory=True)
     print(f"Linked: {dest} -> {src}")
     return True
 
@@ -195,7 +188,7 @@ def uninstall_one(target_dir: Path, src: Path, force: bool) -> bool:
     existing = read_link(dest)
     if existing is not None:
         if points_to_src(dest, existing, src) or force:
-            remove_link(dest)
+            dest.unlink()
             print(f"Removed: {dest}")
         else:
             print(f"Skipped: {dest} points elsewhere ({existing})")
@@ -206,19 +199,31 @@ def uninstall_one(target_dir: Path, src: Path, force: bool) -> bool:
     return True
 
 
+def warn_broken_dependents(target_dir: Path, removed_names: set[str]) -> None:
+    for parent, deps in SKILL_DEPS.items():
+        parent_dest = target_dir / parent
+        if not (parent_dest.exists() or read_link(parent_dest) is not None):
+            continue
+        for dep in deps:
+            if dep in removed_names and not ((target_dir / dep).exists() or read_link(target_dir / dep) is not None):
+                print(
+                    f"Warning: removed {dep} in {target_dir}, which is required by installed {parent} skill.",
+                    file=sys.stderr,
+                )
+
+
 def main(argv: list[str]) -> int:
     epilog = "Detected harnesses: " + ", ".join(f"~/{dst}" for _, dst in HARNESSES)
     parser = argparse.ArgumentParser(prog="install.py", description=__doc__, epilog=epilog)
     parser.add_argument("--target", dest="targets", action="append", default=[], metavar="DIR", help="Install/uninstall into a specific skills directory (repeatable).")
     parser.add_argument("--skill", dest="skills", action="append", default=[], metavar="NAME", help="Install/uninstall specific skill(s) only (repeatable; default: all).")
-    parser.add_argument("--init-home", action="store_true", help="Initialize $MENTOR_HOME (default: ~/.mentor) as a Git repo with competencies.md.")
-    parser.add_argument("--setup-only", action="store_true", help="Install Python .venv and verified frontend vendor assets without linking skills.")
+    parser.add_argument("--setup-only", action="store_true", help="Install Python .venv, verified frontend vendor assets, and initialize $MENTOR_HOME without linking skills.")
     parser.add_argument("--force", action="store_true", help="Replace an existing skill symlink pointing elsewhere.")
     parser.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
     args = parser.parse_args(argv)
 
     home = Path.home()
-    mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor").expanduser()
+    mentor_home = mc.mentor_home()
 
     skill_srcs: list[Path] = []
     if not args.setup_only:
@@ -227,19 +232,28 @@ def main(argv: list[str]) -> int:
             print(f"Error: no skills found under {SKILLS_ROOT}", file=sys.stderr)
             return 1
 
-    if not args.uninstall:
+    selected_names = {p.name for p in skill_srcs}
+    needs_lesson_setup = args.setup_only or "lesson" in selected_names
+    needs_home_init = args.setup_only or "catchup" in selected_names
+
+    if not args.uninstall and needs_lesson_setup:
         ensure_venv()
         ensure_vendor_assets()
 
     if args.setup_only:
-        if args.init_home:
-            init_mentor_home(mentor_home)
+        init_mentor_home(mentor_home)
         return 0
 
-    action = uninstall_one if args.uninstall else install_one
     targets = discover_targets(args.targets, home)
-    ok = all([action(target, src, args.force) for target in targets for src in skill_srcs])
-    if not args.uninstall and args.init_home:
+    action = uninstall_one if args.uninstall else install_one
+    ok = True
+    for target in targets:
+        target_ok = all(action(target, src, args.force) for src in skill_srcs)
+        ok = ok and target_ok
+        if args.uninstall:
+            warn_broken_dependents(target, selected_names)
+
+    if not args.uninstall and ok and needs_home_init:
         init_mentor_home(mentor_home)
     return 0 if ok else 1
 
