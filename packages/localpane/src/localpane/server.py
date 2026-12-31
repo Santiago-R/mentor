@@ -1,4 +1,4 @@
-"""FastAPI-familiar ephemeral localhost companion server backed by Starlette & Uvicorn."""
+"""FastAPI-style ephemeral companion server on localhost backed by Starlette and Uvicorn."""
 
 from __future__ import annotations
 

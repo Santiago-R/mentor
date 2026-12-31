@@ -1,4 +1,4 @@
-"""Stdlib-only cache paths, server discovery state, and SQLite payload history."""
+"""Stdlib-only cache paths, server discovery, and SQLite payload history."""
 
 from __future__ import annotations
 

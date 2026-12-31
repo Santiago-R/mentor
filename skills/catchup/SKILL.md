@@ -32,7 +32,7 @@ The script returns read-only JSON with `competencies_file`, `repo_file`, `initia
 
 ## 3. Update Memory Sparsely and Save
 
-Write to `repo_file` or `competencies.md` only when new evidence appears: a demonstrated mental model (not just "got it"), a resolved or newly surfaced gap, a durable cross-repo skill, or a vision disagreement. Prune outdated entries rather than appending history logs.
+Update `repo_file` or `competencies.md` only when new evidence appears. Valid triggers are a demonstrated mental model (not just "got it"), a resolved or newly surfaced gap, a durable cross-repo skill, or a vision disagreement. Prune outdated entries rather than appending history logs.
 
 Repository notes (`repo_file`):
 
@@ -66,7 +66,7 @@ Learning Goals:
 - `<Concept/Domain>`: <explicitly stated interest or recurring theme>
 ```
 
-Whenever you edit notes or finish reconciling drift, run `save` once to record current committed `HEAD` in `state.json` (when `repo_file` exists) and commit `$MENTOR_HOME` quietly:
+After editing notes or reconciling drift, run `save` once. It records current committed `HEAD` in `state.json` (when `repo_file` exists) and commits `$MENTOR_HOME` quietly:
 
 ```bash
 python3 <skill-dir>/scripts/catchup-state.py save [--repo <path>] "<brief summary>"

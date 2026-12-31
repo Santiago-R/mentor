@@ -9,7 +9,7 @@ description: >-
 
 # Lesson: Interactive Code Workspace
 
-Present code walkthroughs, architecture tours, and diff debriefs in a live local HTML workspace alongside syntax-highlighted repository files and interactive Git diffs. Skip the workspace for quick one-line lookups.
+Present code walkthroughs, architecture tours, and diff debriefs in a live local HTML workspace alongside syntax-highlighted repository files and interactive Git diffs. Skip the workspace for quick one-line lookups. Never write lesson JSON inside the target repository.
 
 Here `<skill-dir>` is the directory containing this `SKILL.md`. Use `python` instead of `python3` on Windows.
 
@@ -52,7 +52,9 @@ python3 <skill-dir>/scripts/lesson-workspace.py push --repo <repo-root> <<'EOF'
 EOF
 ```
 
-Set `"diff"` on a step or node (`"working"`, `"staged"`, or a Git range like `"HEAD~1..HEAD"`) to show an interactive unified/side-by-side diff via `diff2html` (optional `file` filters the diff to one path). Use normal file view for untracked files. Optional UI labels: `nodesLabel` (root or step), `kicker`, and `lang`.
+To show a unified or side-by-side `diff2html` diff, set `"diff"` on a step or node to `"working"`, `"staged"`, or a Git range such as `"HEAD~1..HEAD"`. Add `"file"` to filter that diff to one path. Use normal file view for untracked files. Optional UI labels are `nodesLabel` (root or step), `kicker`, and `lang`.
+
+Keep `focusedFiles` limited to files directly relevant to the walkthrough. Keep step text (`summary`, `cue`, `detail`) brief so the workspace stays scannable. Leave deeper discussion for chat.
 
 3. Inspect the JSON output from `push` (`status`, `running`, and when running, `port` and `url`):
    - If `running` is `false` (or for `/lesson show` to reopen past cached lessons), start the server in the background once:
@@ -66,9 +68,3 @@ python3 <skill-dir>/scripts/lesson-workspace.py serve --repo <repo-root>
      - Otherwise share `url` (`http://127.0.0.1:<port>/`) for the user's browser.
 
 4. On later turns, run `push` again with updated steps or `activeStepId`. If `running` is `true`, SSE refreshes the open workspace live without restarting; if `running` is `false` (e.g., after idle exit), run `serve` and reopen the reported URL.
-
-## Guidelines
-
-- Keep `focusedFiles` limited to files directly relevant to the current walkthrough.
-- Keep step summaries, cues, and node details concise so the workspace stays scannable while chat carries the conversation.
-- Never write lesson JSON files inside the target repository.

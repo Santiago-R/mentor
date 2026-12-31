@@ -1,4 +1,4 @@
-"""Ephemeral localhost companion server with lazy stdlib-only client imports."""
+"""Ephemeral companion server on localhost with lazy stdlib-only client imports."""
 
 from __future__ import annotations
 

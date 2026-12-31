@@ -17,7 +17,7 @@ def _emit(payload: dict[str, Any]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="repopin",
-        description="Stable Git/pre-Git repository identity and external commit drift checkpoints.",
+        description="Stable Git/pre-Git repository identity and external drift checkpoints.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

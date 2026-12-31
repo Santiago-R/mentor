@@ -13,7 +13,7 @@ from localpane.client import PushError, push
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="localpane",
-        description="Push JSON state to and serve an ephemeral localhost companion UI.",
+        description="Push JSON state to and serve an ephemeral companion UI on localhost.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

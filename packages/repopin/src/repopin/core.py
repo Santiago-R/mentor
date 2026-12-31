@@ -23,7 +23,7 @@ class NotAGitRepoError(RepoPinError):
 
 
 class StateFileError(RepoPinError):
-    """Raised when a checkpoint state file is unreadable or malformed."""
+    """Raised when a checkpoint file is unreadable or malformed."""
 
 
 class GitError(RepoPinError):
@@ -291,7 +291,7 @@ def compute_drift(
 
 
 class CheckpointStore:
-    """External JSON checkpoint ledger with optional per-repo sidecar artifacts."""
+    """External JSON checkpoint ledger with optional sidecar artifacts per repo."""
 
     def __init__(
         self,

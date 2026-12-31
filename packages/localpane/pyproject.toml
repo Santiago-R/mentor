@@ -1,7 +1,7 @@
 [project]
 name = "localpane"
 version = "0.1.0"
-description = "Ephemeral localhost companion server with FastAPI-style routing, stdlib CLI push, live SSE updates, and idle auto-exit."
+description = "Ephemeral companion server on localhost with FastAPI-style routing, stdlib push, live SSE updates, and idle auto-exit."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"

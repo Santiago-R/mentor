@@ -1,13 +1,12 @@
 # repopin
 
-Zero-dependency Python library and JSON CLI for stable repository identity and external commit drift checkpoints across:
+Zero-dependency Python library and JSON CLI for stable repository identity and external drift checkpoints.
 
-- linked Git worktrees
-- folder renames and re-clones
-- remote URL switches (HTTPS / SSH / removed remotes)
-- pre-Git directories and unborn `git init` repos (seamless graduation on commit 1)
+Identity stays stable across linked Git worktrees, renamed directories, fresh clones, and remote URL changes (HTTPS, SSH, or removed remotes). Pre-Git directories and unborn `git init` repositories use a path-based identity until commit 1, then migrate to the root-commit key automatically.
 
-## Python API
+## Usage
+
+Resolve a repository's identity or check commit drift against an external state file:
 
 ```python
 from pathlib import Path
@@ -24,14 +23,12 @@ print(status.drift.status, status.drift.commits)
 store.record(".")
 ```
 
-Pass `artifacts_dir=..., artifact_suffix=".md"` to `CheckpointStore` when managing per-repository sidecar files alongside the checkpoint ledger.
+Pass `artifacts_dir=..., artifact_suffix=".md"` to `CheckpointStore` when managing sidecar files per repository alongside the checkpoint ledger.
 
-## CLI
+The CLI emits JSON to stdout and leaves the target repository untouched:
 
 ```bash
 repopin id [--repo PATH] [--allow-non-git]
 repopin status --state ~/.mytool/state.json [--repo PATH] [--artifacts-dir DIR]
 repopin record --state ~/.mytool/state.json [--repo PATH] [--artifacts-dir DIR] [--require-artifact]
 ```
-
-All commands emit JSON to stdout and leave the target repository untouched.

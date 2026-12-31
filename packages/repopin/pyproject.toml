@@ -1,7 +1,7 @@
 [project]
 name = "repopin"
 version = "0.1.0"
-description = "Worktree-, rename-, and pre-Git-safe repository identity and external commit drift checkpoints."
+description = "Worktree-, rename-, and pre-Git-safe repository identity and external drift checkpoints."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
