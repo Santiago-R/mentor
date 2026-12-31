@@ -9,11 +9,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-
-import mentor_common as mc
 
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_ROOT = REPO_ROOT / "skills"
@@ -125,9 +124,15 @@ def ensure_vendor_assets() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+        tmp_path: Path | None = None
         try:
-            mc.write_bytes_atomic(dest, data)
+            with tempfile.NamedTemporaryFile(dir=VENDOR_DIR, prefix=f".{filename}-", suffix=".tmp", delete=False) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(data)
+            os.replace(tmp_path, dest)
         except OSError as exc:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             print(f"Error: failed to write {dest}: {exc}", file=sys.stderr)
             sys.exit(1)
 
@@ -223,7 +228,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     home = Path.home()
-    mentor_home = mc.mentor_home()
+    mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor").expanduser()
 
     skill_srcs: list[Path] = []
     if not args.setup_only:
@@ -233,12 +238,13 @@ def main(argv: list[str]) -> int:
             return 1
 
     selected_names = {p.name for p in skill_srcs}
-    needs_lesson_setup = args.setup_only or "lesson" in selected_names
+    needs_lesson_assets = args.setup_only or "lesson" in selected_names
     needs_home_init = args.setup_only or "catchup" in selected_names
 
-    if not args.uninstall and needs_lesson_setup:
+    if not args.uninstall:
         ensure_venv()
-        ensure_vendor_assets()
+        if needs_lesson_assets:
+            ensure_vendor_assets()
 
     if args.setup_only:
         init_mentor_home(mentor_home)

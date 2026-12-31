@@ -1,0 +1,15 @@
+[project]
+name = "repopin"
+version = "0.1.0"
+description = "Worktree-, rename-, and pre-Git-safe repository identity and external commit drift checkpoints."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+repopin = "repopin.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"

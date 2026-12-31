@@ -352,7 +352,8 @@ async function showCode(relPath, rawRange, cue, diffSpec) {
     let errMsg = `Unable to load (${res.status})`;
     try {
       const errBody = await res.json();
-      if (errBody && errBody.error) errMsg = errBody.error;
+      const detail = errBody && (errBody.detail || errBody.error);
+      if (detail) errMsg = detail;
     } catch {}
     if (seq !== codeRequestSeq) return;
     clearCode(errMsg);

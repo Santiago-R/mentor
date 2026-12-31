@@ -2,6 +2,13 @@ version = 1
 revision = 5
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "localpane",
+    "mentor-skills",
+    "repopin",
+]
+
 [[package]]
 name = "anyio"
 version = "4.17.0"
@@ -80,18 +87,13 @@ wheels = [
 ]
 
 [[package]]
-name = "mentor-skills"
+name = "localpane"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "packages/localpane" }
 dependencies = [
     { name = "sse-starlette" },
     { name = "starlette" },
     { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "httpx" },
 ]
 
 [package.metadata]
@@ -101,8 +103,33 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.30" },
 ]
 
+[[package]]
+name = "mentor-skills"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "localpane" },
+    { name = "repopin" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "localpane", editable = "packages/localpane" },
+    { name = "repopin", editable = "packages/repopin" },
+]
+
 [package.metadata.requires-dev]
 dev = [{ name = "httpx", specifier = ">=0.27" }]
+
+[[package]]
+name = "repopin"
+version = "0.1.0"
+source = { editable = "packages/repopin" }
 
 [[package]]
 name = "sse-starlette"

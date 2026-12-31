@@ -1,0 +1,43 @@
+"""Worktree-, rename-, and pre-Git-safe repository identity and drift checkpoints."""
+
+from repopin.core import (
+    CheckpointStore,
+    Drift,
+    GitError,
+    NotAGitRepoError,
+    RecordResult,
+    RepoIdentity,
+    RepoPinError,
+    RepoStatus,
+    StateFileError,
+    WorktreeStatus,
+    compute_drift,
+    git_out,
+    identify,
+    run_git,
+    safe_name,
+    worktree_status,
+    write_bytes_atomic,
+    write_json_atomic,
+)
+
+__all__ = [
+    "CheckpointStore",
+    "Drift",
+    "GitError",
+    "NotAGitRepoError",
+    "RecordResult",
+    "RepoIdentity",
+    "RepoPinError",
+    "RepoStatus",
+    "StateFileError",
+    "WorktreeStatus",
+    "compute_drift",
+    "git_out",
+    "identify",
+    "run_git",
+    "safe_name",
+    "worktree_status",
+    "write_bytes_atomic",
+    "write_json_atomic",
+]

@@ -27,7 +27,7 @@ Use `python install.py` on Windows or `./install.py` on Unix. `install.py` syncs
 
 Useful options:
 - `python3 install.py --skill lesson` installs only specific skill(s) (repeatable; defaults to all). `--skill mentor` automatically includes its required `catchup` and `lesson` siblings.
-- `python3 install.py --skill catchup` links only `/catchup` and initializes `$MENTOR_HOME` without provisioning `.venv/` or vendor assets.
+- `python3 install.py --skill catchup` links only `/catchup` and initializes `$MENTOR_HOME` without downloading Lesson Workspace vendor assets.
 - `python3 install.py --target ~/.claude/skills` installs into a specific skills directory (repeatable).
 - `python3 install.py --setup-only` installs `.venv/`, downloads vendor assets, and initializes `$MENTOR_HOME` without linking skills.
 - `python3 install.py --uninstall` removes links pointing to this repository.
@@ -51,7 +51,11 @@ Useful options:
 - `push --repo <path> [lesson.json]` (stdlib-only; reads from file path or stdin): validates the lesson JSON, `POST`s it directly to a running checkout server so SSE clients refresh live, or saves it to per-repo SQLite history at `~/.cache/mentor/lessons.db` (or `MENTOR_CACHE_DIR` / platform cache dir) if no server is running.
 - `serve --repo <path> [--open]`: reuses a running checkout server or binds `127.0.0.1` using Starlette, Uvicorn, and `sse-starlette` (auto-executing via `.venv/`), serving `skills/lesson/scripts/workspace/` alongside read-only repository files and unified/side-by-side Git diffs. Run `python3 skills/lesson/scripts/lesson-workspace.py serve --repo <path> --open` to reopen cached lessons from the lesson header dropdown (run inside the target repo or pass `--repo <path>`).
 
-Both `/catchup` and `/lesson` share `mentor_common.py` for Git repo identity (keying committed repos by root commit SHA so linked worktrees and renamed folders share history/notes while serving each checkout's own live files and diffs). The workspace inherits system colors and fonts via `Canvas`/`CanvasText` and `diff2html` theme variables.
+Both `/catchup` and `/lesson` are powered by two standalone `uv` workspace packages under `packages/`:
+- [`packages/repopin`](./packages/repopin/README.md) (zero-dependency): worktree-, rename-, and pre-Git-safe repository identity and external commit drift checkpoints.
+- [`packages/localpane`](./packages/localpane/README.md): ephemeral localhost companion server with FastAPI-style routing, stdlib-only `push`, live SSE updates, and idle auto-exit.
+
+The workspace inherits system colors and fonts via `Canvas`/`CanvasText` and `diff2html` theme variables.
 
 > **Security note:** `serve` binds to `127.0.0.1` with `TrustedHostMiddleware` (`127.0.0.1`, `localhost`) and rejects cross-origin `Origin` headers on `POST /api/lesson`, but any local process can `POST` to the loopback port and `GET /api/file` can read any non-`.git` regular file under `--repo` — including `.gitignore`d files such as `.env`. Do not point it at directories holding sensitive secrets you do not want displayed in your browser.
 
@@ -59,9 +63,11 @@ See [docs/foundation.md](./docs/foundation.md) for the design principles and rat
 
 ## Testing
 
-Run the automated test suite against isolated temporary directories:
+Run the automated test suites for both workspace packages and the Mentor skills:
 
 ```bash
+uv run python -m unittest discover -s packages/repopin/tests
+uv run python -m unittest discover -s packages/localpane/tests
 uv run python -m unittest discover -s tests
 ```
 

@@ -1,0 +1,19 @@
+[project]
+name = "localpane"
+version = "0.1.0"
+description = "Ephemeral localhost companion server with FastAPI-style routing, stdlib CLI push, live SSE updates, and idle auto-exit."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "starlette>=0.40",
+    "sse-starlette>=2.1",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+localpane = "localpane.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"
