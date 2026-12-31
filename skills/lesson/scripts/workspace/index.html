@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="data:," />
 <title>Lesson</title>
-<link rel="stylesheet" href="/vendor/hljs-light.min.css" />
+<link rel="stylesheet" href="/vendor/hljs-light.min.css" media="(prefers-color-scheme: light)" />
 <link rel="stylesheet" href="/vendor/hljs-dark.min.css" media="(prefers-color-scheme: dark)" />
 <link rel="stylesheet" href="/vendor/diff2html.min.css" />
 <link rel="stylesheet" href="/style.css" />
@@ -15,8 +15,8 @@
     <section class="lesson-pane">
       <header class="lesson-head">
         <div class="lesson-kicker">
-          <span class="live-dot"></span>
-          <span id="lesson-kicker">Lesson</span>
+          <span class="live-dot disconnected"></span>
+          <span>Lesson</span>
           <select class="history-select" id="history-select" aria-label="Lesson history" hidden></select>
         </div>
         <h1 class="lesson-title" id="lesson-title">Loading lesson...</h1>
@@ -25,7 +25,7 @@
       <div class="lesson-scroll">
         <div class="step-tabs" id="step-tabs"></div>
         <div class="step-summary" id="step-summary" hidden></div>
-        <div class="nodes-label" id="nodes-label" hidden></div>
+        <div class="nodes-label" id="nodes-label" hidden>Jump to</div>
         <div id="node-list"></div>
       </div>
     </section>

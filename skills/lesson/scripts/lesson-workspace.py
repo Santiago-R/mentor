@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -16,31 +18,33 @@ VENV_DIR = REPO_ROOT_DIR / ".venv"
 VENV_PYTHON = VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 ASSETS_DIR = Path(__file__).resolve().with_name("workspace")
 VENDOR_DIR = ASSETS_DIR / "vendor"
-REQUIRED_VENDOR_ASSETS = (
-    "diff2html.min.css",
-    "diff2html-ui.min.js",
-    "hljs-dark.min.css",
-    "hljs-light.min.css",
-)
+VENDOR_MANIFEST = ASSETS_DIR / "vendor-manifest.json"
 MAX_FILE_BYTES = 512 * 1024
 MAX_HISTORY_ENTRIES = 15
 DEFAULT_IDLE_TIMEOUT_SECONDS = 1200.0
 
 
 def ensure_venv_python() -> None:
-    if VENV_PYTHON.is_file() and Path(sys.prefix).resolve() != VENV_DIR.resolve():
+    if not VENV_PYTHON.is_file():
+        print(
+            f"Error: Python environment not found at {VENV_DIR}. "
+            f"Run: python3 {REPO_ROOT_DIR / 'install.py'} --setup-only",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if Path(sys.prefix).resolve() != VENV_DIR.resolve():
         script = str(Path(__file__).resolve())
         if os.name == "nt":
             sys.exit(subprocess.call([str(VENV_PYTHON), script, *sys.argv[1:]]))
         os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), script, *sys.argv[1:]])
 
 
-def lesson_repo_key(repo_root: Path) -> str:
-    from repopin import identify
+if __name__ == "__main__":
+    ensure_venv_python()
 
-    ident = identify(repo_root, allow_non_git=True)
-    assert ident is not None
-    return ident.stable_id
+from localpane import PushError, cache_root, find_server, push, spawn_detached  # noqa: E402
+from localpane.store import HistoryStore  # noqa: E402
+from repopin import RepoIdentity, RepoPinError, identify  # noqa: E402
 
 
 def _lesson_title(lesson: dict[str, Any]) -> str:
@@ -51,56 +55,101 @@ def _lesson_dedup_key(lesson: dict[str, Any]) -> str:
     return _lesson_title(lesson).lower()
 
 
-def resolve_repo_path(repo_root: Path, rel_path: str) -> tuple[Path | None, str | None]:
+def instance_key(resolved_root: Path, ident: RepoIdentity) -> str:
+    return f"{ident.stable_id}:{resolved_root}"
+
+
+def _migrate_history_if_needed(ident: RepoIdentity, cache_dir: str | None) -> None:
+    if not ident.root_short:
+        return
+    db_path = cache_root("mentor", cache_dir=cache_dir) / "state.db"
+    if db_path.is_file():
+        HistoryStore(db_path, limit=MAX_HISTORY_ENTRIES, dedup_key=_lesson_dedup_key, item_title=_lesson_title).migrate(
+            ident.path_key, ident.stable_id
+        )
+
+
+def required_vendor_assets() -> list[str]:
     try:
-        target = (repo_root / rel_path).resolve()
-    except OSError:
+        entries = json.loads(VENDOR_MANIFEST.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise TypeError("manifest root must be a JSON array")
+        names: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str) or not entry["file"]:
+                raise ValueError("manifest entries must be objects with non-empty 'file' strings")
+            names.append(entry["file"])
+        return names
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(f"cannot read vendor manifest {VENDOR_MANIFEST}: {exc}") from exc
+
+
+def check_vendor_assets() -> list[str]:
+    return [name for name in required_vendor_assets() if not (VENDOR_DIR / name).is_file()]
+
+
+def resolve_repo_path(repo_root: Path, rel_path: str) -> tuple[Path | None, str | None]:
+    if not rel_path or "\x00" in rel_path:
         return None, None
-    if not target.is_relative_to(repo_root):
+    try:
+        resolved_root = repo_root.resolve()
+        target = (resolved_root / rel_path).resolve()
+    except (OSError, ValueError):
         return None, None
-    rel_obj = target.relative_to(repo_root)
+    if not target.is_relative_to(resolved_root):
+        return None, None
+    rel_obj = target.relative_to(resolved_root)
     if ".git" in rel_obj.parts:
         return None, None
     return target, rel_obj.as_posix()
 
 
-def check_vendor_assets() -> list[str]:
-    return [name for name in REQUIRED_VENDOR_ASSETS if not (VENDOR_DIR / name).is_file()]
+def validate_lesson(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValueError("lesson JSON root must be an object.")
+    if "title" in data and not isinstance(data["title"], str):
+        raise ValueError("'title' must be a string.")
+    if "steps" in data:
+        if not isinstance(data["steps"], list) or not all(isinstance(s, dict) for s in data["steps"]):
+            raise ValueError("'steps' must be a list of objects.")
+    if "focusedFiles" in data:
+        focused = data["focusedFiles"]
+        if not isinstance(focused, list) or not all(
+            isinstance(f, dict) and isinstance(f.get("path"), str) and bool(f["path"]) for f in focused
+        ):
+            raise ValueError("'focusedFiles' must be a list of objects with non-empty 'path' strings.")
+    return data
 
 
-def create_pane(repo_root: Path, idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS):
+def build_pane(repo_root: Path, *, idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS) -> tuple[Any, RepoIdentity]:
     from http import HTTPStatus
 
     from localpane import LocalPane
-    from repopin import git_out
     from starlette.exceptions import HTTPException
     from starlette.requests import Request
     from starlette.responses import PlainTextResponse
 
     resolved_root = repo_root.resolve()
+    ident = identify(resolved_root, allow_non_git=True)
+    assert ident is not None
+    cache_dir = os.environ.get("MENTOR_CACHE_DIR") or None
+    _migrate_history_if_needed(ident, cache_dir)
+
     pane = LocalPane(
         "mentor",
-        key=str(resolved_root),
-        store_key=lambda: lesson_repo_key(resolved_root),
+        key=instance_key(resolved_root, ident),
+        store_key=ident.stable_id,
         static_dir=ASSETS_DIR,
-        state_path="/api/lesson",
-        event_name="lesson",
-        payload_key="lesson",
-        cached_prefixes=("/vendor/",),
-        extra_meta={"repoName": resolved_root.name, "repoRoot": str(resolved_root)},
+        history_limit=MAX_HISTORY_ENTRIES,
         dedup_key=_lesson_dedup_key,
         item_title=_lesson_title,
-        history_limit=MAX_HISTORY_ENTRIES,
         idle_timeout=idle_timeout,
-        cache_env_var="MENTOR_CACHE_DIR",
-        db_name="lessons.db",
+        cache_dir=cache_dir,
     )
 
     @pane.get("/api/file")
     def get_file(request: Request) -> PlainTextResponse:
         rel = request.query_params.get("path", "")
-        if not rel:
-            raise HTTPException(HTTPStatus.FORBIDDEN, "forbidden")
         target, _rel_posix = resolve_repo_path(resolved_root, rel)
         if target is None:
             raise HTTPException(HTTPStatus.FORBIDDEN, "forbidden")
@@ -129,20 +178,33 @@ def create_pane(repo_root: Path, idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECO
                 raise HTTPException(HTTPStatus.FORBIDDEN, "forbidden")
             rel_posix = resolved_rel
 
-        cmd = ["git", "-C", str(resolved_root), "diff", "--no-ext-diff", "--no-color"]
+        cmd = ["git", "-c", "core.quotepath=false", "-C", str(resolved_root), "diff", "--no-ext-diff", "--no-color"]
         effective_spec = spec or "working"
         if effective_spec == "working":
             try:
-                base = (
-                    "HEAD"
-                    if git_out(["rev-parse", "--verify", "HEAD"], resolved_root, timeout=5)
-                    else git_out(["hash-object", "-t", "tree", "/dev/null"], resolved_root, timeout=5)
+                head_res = subprocess.run(
+                    ["git", "-C", str(resolved_root), "rev-parse", "--verify", "HEAD"],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
                 )
+                if head_res.returncode == 0:
+                    cmd.append("HEAD")
+                else:
+                    empty_res = subprocess.run(
+                        ["git", "-C", str(resolved_root), "hash-object", "-t", "tree", "--stdin"],
+                        input=b"",
+                        capture_output=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    if empty_res.returncode != 0:
+                        msg = empty_res.stderr.decode("utf-8", errors="replace").strip() or "git hash-object failed"
+                        raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, msg)
+                    cmd.append(empty_res.stdout.decode("utf-8", errors="replace").strip())
             except (OSError, subprocess.SubprocessError) as exc:
                 raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc)) from exc
-            if base:
-                cmd.append(base)
-        elif effective_spec in ("staged", "cached"):
+        elif effective_spec == "staged":
             cmd.append("--cached")
         else:
             cmd.extend(["--end-of-options", effective_spec])
@@ -161,79 +223,128 @@ def create_pane(repo_root: Path, idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECO
             raise HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Diff too large to display (filter by file path)")
         return PlainTextResponse(proc.stdout.decode("utf-8", errors="replace"))
 
-    return pane
+    return pane, ident
 
 
-def cmd_push(repo_root: Path, lesson_file: str | None) -> int:
-    from localpane import PushError, push
+def _serve_argv(repo_root: Path, *, port: int, idle_timeout: float) -> list[str]:
+    return [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "serve",
+        "--repo",
+        str(repo_root),
+        "--port",
+        str(port),
+        "--idle-timeout",
+        str(idle_timeout),
+    ]
 
-    if lesson_file and lesson_file != "-":
-        try:
-            raw_text = Path(lesson_file).read_text(encoding="utf-8")
-        except OSError as exc:
-            print(f"Error: cannot read lesson file {lesson_file}: {exc}", file=sys.stderr)
+
+def cmd_push(repo_root: Path, lesson_file: str | None, *, idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS) -> int:
+    try:
+        missing_assets = check_vendor_assets()
+        if missing_assets:
+            print(
+                f"Error: missing vendor asset(s): {', '.join(missing_assets)}. "
+                f"Run: python3 {REPO_ROOT_DIR / 'install.py'} --setup-only",
+                file=sys.stderr,
+            )
             return 1
-    else:
-        raw_text = sys.stdin.read()
 
-    try:
-        lesson = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        print(f"Error: invalid lesson JSON: {exc}", file=sys.stderr)
-        return 1
-    if not isinstance(lesson, dict):
-        print("Error: lesson JSON root must be an object.", file=sys.stderr)
-        return 1
+        if lesson_file and lesson_file != "-":
+            raw_text = Path(lesson_file).read_text(encoding="utf-8")
+        else:
+            raw_text = sys.stdin.read()
 
-    try:
+        lesson = validate_lesson(json.loads(raw_text))
+        resolved_root = repo_root.resolve()
+        ident = identify(resolved_root, allow_non_git=True)
+        assert ident is not None
+        cache_dir = os.environ.get("MENTOR_CACHE_DIR") or None
+        _migrate_history_if_needed(ident, cache_dir)
         res = push(
             "mentor",
             lesson,
-            key=str(repo_root),
-            store_key=lesson_repo_key(repo_root),
-            state_path="/api/lesson",
+            key=instance_key(resolved_root, ident),
+            store_key=ident.stable_id,
             dedup_key=_lesson_dedup_key,
             item_title=_lesson_title,
             history_limit=MAX_HISTORY_ENTRIES,
-            cache_env_var="MENTOR_CACHE_DIR",
-            db_name="lessons.db",
+            cache_dir=cache_dir,
+            start_argv=_serve_argv(resolved_root, port=0, idle_timeout=idle_timeout),
         )
-    except (PushError, ValueError, OSError) as exc:
+        print(json.dumps(res.to_dict()), flush=True)
+        return 0
+    except (PushError, RepoPinError, RuntimeError, json.JSONDecodeError, ValueError, OSError, sqlite3.Error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(res.to_dict()), flush=True)
-    return 0
 
 
-def cmd_serve(repo_root: Path, port: int, open_browser: bool, idle_timeout: float) -> int:
-    missing_assets = check_vendor_assets()
-    if missing_assets:
-        print(
-            f"Error: missing vendor asset(s): {', '.join(missing_assets)}. "
-            f"Run: python3 {REPO_ROOT_DIR / 'install.py'} --setup-only",
-            file=sys.stderr,
-        )
+def cmd_serve(
+    repo_root: Path,
+    *,
+    port: int = 0,
+    open_browser: bool = False,
+    daemon: bool = False,
+    idle_timeout: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
+) -> int:
+    try:
+        missing_assets = check_vendor_assets()
+        if missing_assets:
+            print(
+                f"Error: missing vendor asset(s): {', '.join(missing_assets)}. "
+                f"Run: python3 {REPO_ROOT_DIR / 'install.py'} --setup-only",
+                file=sys.stderr,
+            )
+            return 1
+
+        resolved_root = repo_root.resolve()
+        if daemon:
+            ident = identify(resolved_root, allow_non_git=True)
+            assert ident is not None
+            cache_dir = os.environ.get("MENTOR_CACHE_DIR") or None
+            _migrate_history_if_needed(ident, cache_dir)
+            key = instance_key(resolved_root, ident)
+            existing = find_server("mentor", key=key, cache_dir=cache_dir)
+            if existing is not None and (port == 0 or existing.port == port):
+                info: dict[str, Any] = {"port": existing.port, "url": existing.url, "reused": True}
+            else:
+                info = spawn_detached(_serve_argv(resolved_root, port=port, idle_timeout=idle_timeout))
+            if open_browser:
+                webbrowser.open(info["url"])
+            print(json.dumps(info), flush=True)
+            return 0
+
+        pane, _ident = build_pane(resolved_root, idle_timeout=idle_timeout)
+        pane.run(port=port, open=open_browser)
+        return 0
+    except (RepoPinError, RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
-    create_pane(repo_root, idle_timeout=idle_timeout).run(port=port, open=open_browser)
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ensure_venv_python()
     parser = argparse.ArgumentParser(
         prog="lesson-workspace.py",
         description="Push lessons to and serve a read-only local Lesson Workspace over 127.0.0.1.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    push_p = sub.add_parser("push", help="Validate and cache a lesson JSON (from file or stdin), pushing live if running")
+    push_p = sub.add_parser("push", help="Validate and push lesson JSON, starting the workspace detached if needed")
     push_p.add_argument("--repo", default=".", metavar="PATH", help="Target repository root (default: current directory)")
+    push_p.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=DEFAULT_IDLE_TIMEOUT_SECONDS,
+        help="Idle auto-exit timeout in seconds when starting a server (0 disables; default: 1200)",
+    )
     push_p.add_argument("lesson_file", nargs="?", default=None, help="Lesson JSON path (omit or '-' to read stdin)")
 
     serve_p = sub.add_parser("serve", help="Serve the Lesson Workspace for a repository over 127.0.0.1")
     serve_p.add_argument("--repo", default=".", metavar="PATH", help="Target repository root (default: current directory)")
     serve_p.add_argument("--port", type=int, default=0, help="Localhost port (default: 0 for ephemeral)")
     serve_p.add_argument("--open", action="store_true", help="Open the workspace URL in the default browser")
+    serve_p.add_argument("--daemon", action="store_true", help="Start detached in the background and print startup JSON")
     serve_p.add_argument(
         "--idle-timeout",
         type=float,
@@ -248,9 +359,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.command == "push":
-        return cmd_push(repo_root, args.lesson_file)
-    return cmd_serve(repo_root, args.port, args.open, args.idle_timeout)
+        return cmd_push(repo_root, args.lesson_file, idle_timeout=args.idle_timeout)
+    return cmd_serve(repo_root, port=args.port, open_browser=args.open, daemon=args.daemon, idle_timeout=args.idle_timeout)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

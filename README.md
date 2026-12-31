@@ -23,7 +23,7 @@ Clone this repository and link the skills into your detected harness directories
 python3 install.py
 ```
 
-Use `python install.py` on Windows or `./install.py` on Unix. The installer syncs a gitignored `.venv/` from `uv.lock` via `uv sync --frozen --no-dev` and downloads SHA-256-verified `diff2html` and `highlight.js` files into gitignored `skills/lesson/scripts/workspace/vendor/`. It initializes `$MENTOR_HOME` (`~/.mentor/` by default) as a Git repository with `competencies.md` and `state.json`. It then detects harness directories under `$HOME` (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`, `~/.cursor/skills`) and links `skills/lesson`, `skills/catchup`, and `skills/mentor` into each. Running `git pull` updates every linked harness at once.
+Use `python install.py` on Windows or `./install.py` on Unix. The installer syncs a shared gitignored `.venv/` from `uv.lock` via `uv sync --frozen --no-dev` and downloads SHA-256-verified `diff2html` and `highlight.js` files listed in `skills/lesson/scripts/workspace/vendor-manifest.json` into gitignored `skills/lesson/scripts/workspace/vendor/`. It initializes `$MENTOR_HOME` (`~/.mentor/` by default) with `competencies.md`, `state.json`, and `repos/`. It then detects harness directories under `$HOME` (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`, `~/.cursor/skills`) and links `skills/lesson`, `skills/catchup`, and `skills/mentor` into each. Running `git pull` updates every linked harness at once.
 
 Useful options:
 
@@ -31,40 +31,42 @@ Useful options:
 | --- | --- |
 | `--skill NAME` | Install specific skill(s) only (repeatable; defaults to all). `--skill mentor` includes its required `catchup` and `lesson` siblings; `--skill catchup` skips Lesson Workspace vendor assets. |
 | `--target DIR` | Install into a specific skills directory instead of auto-detected harnesses (repeatable). |
-| `--setup-only` | Sync `.venv/`, download vendor assets, and initialize `$MENTOR_HOME` without linking skills. |
+| `--setup-only` | Sync `.venv/`, download vendor assets, and initialize `$MENTOR_HOME` without linking skills (cannot be combined with `--target`, `--skill`, or `--uninstall`). |
 | `--uninstall` | Remove links pointing to this repository. |
 | `MENTOR_HOME=/custom/path` | Override the default `~/.mentor` state directory (environment variable). |
 
 ## How It Works
 
-`/catchup` keeps all learning state outside your target repositories in a personal Git repository (`~/.mentor/` by default):
+`/catchup` keeps all learning state as plain files outside your target repositories (`~/.mentor/` by default):
 
 ```text
 ~/.mentor/
 ├── competencies.md                 # Tier 1: durable cross-repo technical competencies
-├── state.json                      # Machine-managed saved HEAD per repo key
+├── state.json                      # Machine-managed saved HEAD keyed by immutable stable_id
 └── repos/
-    └── <RepoName>--<root8>.md      # Tier 2: repo understanding, open gaps, vision disagreements
+    └── <RepoName>--<root12>.md     # Tier 2: repo understanding, open gaps, vision disagreements
 ```
 
 `skills/catchup/scripts/catchup-state.py` provides three commands:
-- `init`: initializes `$MENTOR_HOME`.
-- `status`: returns a read-only JSON drift report against `state.json`.
-- `save`: records current committed `HEAD` when `repo_file` exists, migrates `--init-<path8>` after the first commit, and commits only Mentor-managed files in `$MENTOR_HOME`.
+- `init`: creates `repos/`, `competencies.md`, and `state.json` under `$MENTOR_HOME`.
+- `status`: returns a read-only JSON drift report against `state.json` (supports plain pre-Git directories as well as Git repos).
+- `save`: records current committed `HEAD` in `state.json` when `repo_file` exists, and migrates pre-commit `--init-<path12>.md` notes and `path:<id>` checkpoints to `git:<root12>` after commit 1.
 
-Notes for committed repos live at `<RepoName>--<root8>.md` and match by `*--<root8>.md`. They stay linked across HTTPS/SSH switches, changed remotes, moved directories, fresh clones, and linked worktrees. Before commit 1, unborn repos use path-bound `<RepoName>--init-<path8>.md` so unrelated repos sharing a directory name never collide.
+Because `state.json` is keyed strictly by immutable `stable_id` (`git:<root12>` or `path:<path12>`), renaming a repo directory or a note file never loses its checkpoint. Committed repos match notes by `*--<root12>.md` across HTTPS/SSH switches, changed remotes, moved directories, fresh clones, linked worktrees, and unrelated-history merges. Unborn and pre-Git directories use path-bound `<RepoName>--init-<path12>.md` so unrelated folders sharing a name never collide.
 
 `/lesson` runs `skills/lesson/scripts/lesson-workspace.py` with two subcommands emitting JSON:
-- `push --repo <path> [lesson.json]` (stdlib-only; reads from file path or stdin): validates the lesson JSON and `POST`s it directly to a running checkout server so SSE clients refresh live. If no server is running, it saves to per-repo SQLite history at `~/.cache/mentor/lessons.db` (or `MENTOR_CACHE_DIR` / platform cache dir).
-- `serve --repo <path> [--open]`: reuses a running checkout server or binds `127.0.0.1` using Starlette, Uvicorn, and `sse-starlette` (auto-executing via `.venv/`). It serves `skills/lesson/scripts/workspace/` alongside read-only repository files and unified or side-by-side Git diffs. Run `python3 skills/lesson/scripts/lesson-workspace.py serve --repo <path> --open` to reopen cached lessons from the lesson header dropdown.
+- `push --repo <path> [lesson.json]` (reads from file path or stdin): validates the lesson JSON, pushes it live over SSE if a checkout server is already running, or saves it to SQLite history (`~/.cache/mentor/state.db` or `MENTOR_CACHE_DIR`) and spawns a detached workspace server automatically. Returns `{"status": "pushed", "running": true, "port": ..., "url": ..., "reused": ...}`.
+- `serve --repo <path> [--daemon] [--open]`: reuses a running checkout server or binds `127.0.0.1` using Starlette, Uvicorn, and `sse-starlette`. It serves `skills/lesson/scripts/workspace/` alongside read-only repository files and unified or side-by-side Git diffs. Run `python3 skills/lesson/scripts/lesson-workspace.py serve --repo <path> --daemon --open` to reopen cached lessons from the lesson header dropdown.
+
+Pre-commit lesson history stored under `path:<path12>` migrates automatically to `git:<root12>` after commit 1.
 
 Two standalone packages in this `uv` workspace back `/catchup` and `/lesson`:
-- [`packages/repopin`](./packages/repopin/README.md) (zero-dependency): worktree-, rename-, and pre-Git-safe repository identity and external drift checkpoints.
-- [`packages/localpane`](./packages/localpane/README.md): ephemeral companion server on localhost with FastAPI-style routing, stdlib-only `push`, live SSE updates, and idle auto-exit.
+- [`packages/repopin`](./packages/repopin/README.md) (zero-dependency): worktree-, rename-, merge-, and pre-Git-safe repository identity and external drift checkpoints keyed by `stable_id`.
+- [`packages/localpane`](./packages/localpane/README.md): ephemeral companion server on localhost with a fixed `/api/state` + `/events` SSE protocol, stdlib-only `push`, exact same-origin protection, detached startup, and idle auto-exit.
 
 The workspace inherits system colors and fonts via `Canvas`/`CanvasText` and `diff2html` theme variables.
 
-> **Security note:** `serve` binds to `127.0.0.1` with `TrustedHostMiddleware` (`127.0.0.1`, `localhost`) and rejects cross-origin `Origin` headers on `POST /api/lesson`. Any local process can still `POST` to the loopback port, and `GET /api/file` can read any non-`.git` regular file under `--repo` (including `.gitignore`d files such as `.env`). Do not point it at directories holding secrets you do not want displayed in your browser.
+> **Security note:** `serve` binds to `127.0.0.1` with `TrustedHostMiddleware` (`127.0.0.1`, `localhost`), enforces exact same-origin (`http://<host>`) on all mutating HTTP methods, and requires `Content-Type: application/json` on `POST /api/state` to block cross-site browser writes. Any local process running on the same machine can still `POST` to `/api/state`, and `GET /api/file` can read any non-`.git` regular file under `--repo` (including `.gitignore`d files such as `.env`). Do not point it at directories holding secrets you do not want displayed in your browser.
 
 ## Design Principles
 
@@ -89,9 +91,9 @@ During exploration and design, Mentor leaves repository files untouched unless a
 Run the automated test suites for both workspace packages and the Mentor skills:
 
 ```bash
-uv run python -m unittest discover -s packages/repopin/tests
-uv run python -m unittest discover -s packages/localpane/tests
-uv run python -m unittest discover -s tests
+uv run python -W error::DeprecationWarning -m unittest discover -s packages/repopin/tests -v
+uv run python -W error::DeprecationWarning -m unittest discover -s packages/localpane/tests -v
+uv run python -W error::DeprecationWarning -m unittest discover -s tests -v
 ```
 
 ## License

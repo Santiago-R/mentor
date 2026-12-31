@@ -8,6 +8,7 @@ let currentDiff = "";
 let currentRender = null;
 let diffOutputFormat = "line-by-line";
 let codeRequestSeq = 0;
+let lessonRequestSeq = 0;
 let hasConnectedOnce = false;
 let hljsInstance = null;
 
@@ -39,7 +40,7 @@ function el(tag, props, ...children) {
 }
 
 function normPath(p) {
-  return String(p || "").replace(/\\/g, "/").replace(/^\.\//, "");
+  return String(p || "").replace(/\\/g, "/").replace(/^(\.\/)+/, "");
 }
 
 function normalizeRange(raw) {
@@ -110,8 +111,7 @@ function renderFileStrip() {
   const activeNorm = normPath(currentFile);
   const pills = [];
 
-  rawFocused.forEach(entry => {
-    const f = typeof entry === "string" ? { path: entry } : entry;
+  rawFocused.forEach(f => {
     if (!f || typeof f !== "object" || !f.path) return;
     const fNorm = normPath(f.path);
     const label = f.label || fNorm.split("/").pop();
@@ -124,7 +124,7 @@ function renderFileStrip() {
           onClick: () => {
             activeNodeIdx = -1;
             renderStepBody();
-            showCode(f.path, null, "", "");
+            showCode(fNorm, null, "", "");
           },
         },
         el("span", { text: label }),
@@ -169,9 +169,7 @@ function renderStepBody() {
   summaryEl.textContent = step.summary || "";
   summaryEl.hidden = !step.summary;
   const nodes = Array.isArray(step.nodes) ? step.nodes : [];
-  const nodesLabel = step.nodesLabel ?? (lesson && lesson.nodesLabel) ?? "Jump to";
-  labelEl.textContent = nodesLabel;
-  labelEl.hidden = !(nodes.length && nodesLabel);
+  labelEl.hidden = nodes.length === 0;
 
   const cards = [];
   nodes.forEach((node, idx) => {
@@ -325,8 +323,9 @@ function renderCodeBody(state) {
   }
 }
 
-async function showCode(relPath, rawRange, cue, diffSpec) {
+async function showCode(rawPath, rawRange, cue, diffSpec) {
   const seq = ++codeRequestSeq;
+  const relPath = normPath(rawPath);
   const diff = diffSpec || "";
   const range = normalizeRange(rawRange);
   if (!relPath && !diff) {
@@ -352,8 +351,7 @@ async function showCode(relPath, rawRange, cue, diffSpec) {
     let errMsg = `Unable to load (${res.status})`;
     try {
       const errBody = await res.json();
-      const detail = errBody && (errBody.detail || errBody.error);
-      if (detail) errMsg = detail;
+      if (errBody && errBody.detail) errMsg = errBody.detail;
     } catch {}
     if (seq !== codeRequestSeq) return;
     clearCode(errMsg);
@@ -363,7 +361,7 @@ async function showCode(relPath, rawRange, cue, diffSpec) {
   const text = await res.text();
   if (seq !== codeRequestSeq) return;
 
-  currentFile = normPath(relPath);
+  currentFile = relPath;
   currentDiff = diff;
   currentRender = {
     path: currentFile,
@@ -381,9 +379,9 @@ async function showCode(relPath, rawRange, cue, diffSpec) {
     if (!diff && range) {
       const lineCount = countLines(currentRender.content);
       const targetLn = Math.max(1, Math.min(lineCount, range[0]));
-      const lnEl = document.getElementById(`L${targetLn}`);
-      if (lnEl) {
-        lnEl.scrollIntoView({ behavior: "instant", block: "start" });
+      const row = document.getElementById(`L${targetLn}`);
+      if (row) {
+        row.scrollIntoView({ behavior: "instant", block: "start" });
         return;
       }
     }
@@ -400,31 +398,16 @@ function selectStep(stepKey) {
   renderSteps();
   renderStepBody();
   const { step } = found;
-  const range = step.startLine
-    ? normalizeRange([step.startLine, step.endLine ?? step.startLine])
-    : null;
-  showCode(step.file || "", range, step.cue || "", step.diff || "");
+  showCode(step.file || "", normalizeRange(step.lines), step.cue || "", step.diff || "");
 }
 
-function applyLesson(nextLesson, errorMsg) {
+function applyLesson(nextLesson, resetStep) {
   lesson = nextLesson || {};
-  if (lesson.lang) document.documentElement.lang = lesson.lang;
   document.title = lesson.title || "Lesson";
-  const kickerEl = document.getElementById("lesson-kicker");
-  if (kickerEl) kickerEl.textContent = lesson.kicker || "Lesson";
   document.getElementById("lesson-title").textContent = lesson.title || "Lesson";
-  document.getElementById("lesson-sub").textContent = errorMsg || lesson.subtitle || "";
+  document.getElementById("lesson-sub").textContent = lesson.subtitle || "";
 
-  if (errorMsg) {
-    ++codeRequestSeq;
-    activeStepKey = null;
-    activeNodeIdx = -1;
-    renderSteps();
-    renderStepBody();
-    renderFileStrip();
-    clearCode(errorMsg);
-    return;
-  }
+  if (resetStep) activeStepKey = null;
 
   const items = getSteps();
   if (items.length > 0) {
@@ -465,10 +448,11 @@ function renderHistorySelect() {
 }
 
 function applyPayload(data) {
+  const prevHistoryId = activeHistoryId;
   lessonHistory = Array.isArray(data.history) ? data.history : [];
-  activeHistoryId = typeof data.activeHistoryId === "string" ? data.activeHistoryId : "";
+  activeHistoryId = typeof data.active_id === "string" ? data.active_id : "";
   renderHistorySelect();
-  applyLesson(data.lesson, data.error || "");
+  applyLesson(data.state, activeHistoryId !== prevHistoryId);
 }
 
 function showLoadError(message) {
@@ -477,46 +461,60 @@ function showLoadError(message) {
   clearCode(message);
 }
 
+function latestHistoryId() {
+  return lessonHistory.length > 0 ? lessonHistory[0].id : "";
+}
+
 async function loadHistoryLesson(entryId) {
   if (!entryId) return;
+  const seq = ++lessonRequestSeq;
   let res;
   try {
-    res = await fetch(`/api/lesson?id=${encodeURIComponent(entryId)}`);
+    res = await fetch(`/api/state?id=${encodeURIComponent(entryId)}`);
   } catch {
+    if (seq !== lessonRequestSeq) return;
     showLoadError("Failed to fetch lesson from workspace server.");
     return;
   }
+  if (seq !== lessonRequestSeq) return;
   if (!res.ok) {
     showLoadError(`Unable to load lesson (${res.status}).`);
     return;
   }
   const data = await res.json();
+  if (seq !== lessonRequestSeq) return;
   applyPayload(data);
 }
 
-async function refreshLesson(onlyIfChanged = false) {
+async function refreshLesson(onlyIfChanged = false, metadataOnly = false) {
+  const seq = ++lessonRequestSeq;
   let res;
   try {
-    res = await fetch("/api/lesson");
+    res = await fetch("/api/state");
   } catch {
-    if (!onlyIfChanged) showLoadError("Failed to fetch lesson from workspace server.");
+    if (seq !== lessonRequestSeq) return;
+    if (!onlyIfChanged && !metadataOnly) showLoadError("Failed to fetch lesson from workspace server.");
     return;
   }
+  if (seq !== lessonRequestSeq) return;
   if (!res.ok) {
-    if (!onlyIfChanged) showLoadError(`Unable to load lesson (${res.status}).`);
+    if (!onlyIfChanged && !metadataOnly) showLoadError(`Unable to load lesson (${res.status}).`);
     return;
   }
   const data = await res.json();
-  if (onlyIfChanged && JSON.stringify(data.lesson || {}) === JSON.stringify(lesson || {})) {
+  if (seq !== lessonRequestSeq) return;
+  if (metadataOnly || (onlyIfChanged && lesson !== null && JSON.stringify(data.state || {}) === JSON.stringify(lesson))) {
     lessonHistory = Array.isArray(data.history) ? data.history : [];
-    activeHistoryId = typeof data.activeHistoryId === "string" ? data.activeHistoryId : "";
+    if (!metadataOnly) {
+      activeHistoryId = typeof data.active_id === "string" ? data.active_id : "";
+    }
     renderHistorySelect();
     return;
   }
   applyPayload(data);
 }
 
-async function init() {
+function init() {
   document.getElementById("history-select").addEventListener("change", ev => {
     loadHistoryLesson(ev.target.value);
   });
@@ -544,26 +542,33 @@ async function init() {
     }
   });
 
-  await refreshLesson(false);
-
+  // Subscribe to SSE before fetching initial state so no push can slip into the gap.
   const dot = document.querySelector(".live-dot");
   const es = new EventSource("/events");
   es.addEventListener("open", () => {
     if (dot) dot.classList.remove("disconnected");
-    if (hasConnectedOnce) refreshLesson(true);
-    hasConnectedOnce = true;
+    if (!hasConnectedOnce) {
+      hasConnectedOnce = true;
+      refreshLesson(true, false);
+    } else if (!activeHistoryId || activeHistoryId === latestHistoryId()) {
+      refreshLesson(true, false);
+    } else {
+      refreshLesson(true, true);
+    }
   });
   es.addEventListener("error", () => {
     if (dot) dot.classList.add("disconnected");
   });
-  es.addEventListener("lesson", ev => {
+  es.addEventListener("state", ev => {
     try {
       const parsed = JSON.parse(ev.data);
+      ++lessonRequestSeq;
       applyPayload(parsed);
     } catch {
-      refreshLesson(false);
+      refreshLesson(false, false);
     }
   });
+  refreshLesson(false, false);
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {

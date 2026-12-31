@@ -9,65 +9,36 @@ description: >-
 
 # Catchup: Git Drift Reconciliation and Memory
 
-Keep a thread aligned with live Git `HEAD`, uncommitted edits, and external learning memory in `$MENTOR_HOME` (`~/.mentor/` by default). Never store state files inside the target repository. If sandbox limits block writes to `$MENTOR_HOME`, continue read-only and mention the limit only if relevant.
+Keep a thread aligned with live Git `HEAD`, uncommitted edits, and external learning memory stored as plain files in `$MENTOR_HOME` (`~/.mentor/` by default). Plain pre-Git directories are supported. Never store state files inside the target repository. If sandbox limits block writes to `$MENTOR_HOME`, continue read-only and mention the limit only if relevant.
 
 Here `<skill-dir>` is the directory containing this `SKILL.md`. Use `python` instead of `python3` on Windows.
 
 ## 1. Check Status
 
-Run `catchup-state.py status` on turn 1, after context compaction, after edits, or when the user invokes `/catchup`. Skip it on back-to-back conversational turns when no repository work occurred.
+Run `status` on turn 1, after context compaction, after edits, or when the user invokes `/catchup`. Skip it on back-to-back conversational turns when no repository work occurred.
 
 ```bash
 python3 <skill-dir>/scripts/catchup-state.py status [--repo <path>]
 ```
 
-The script returns read-only JSON with `competencies_file`, `repo_file`, `initialized`, `head`, `saved_head`, `dirty`, `dirty_files`, and `drift` (since the last `save`).
+It returns read-only JSON with `competencies_file`, `repo_file`, `initialized`, `stable_id`, `head`, `saved_head`, `dirty`, `dirty_files`, `dirty_truncated`, and `drift`.
 
 ## 2. Load and Reconcile
 
-- `initialized` is `false`: Read `competencies_file` if non-empty. Briefly orient yourself in the repo (README, layout, entry points relevant to the user's topic) without reading in excess. Create `repo_file` only when there is understanding, a gap, or a design disagreement worth keeping.
-- `initialized` is `true`: Load `competencies_file` and `repo_file` if not yet in context.
-- `drift.status` is `"changed"`: Review `drift.diff_stat` and `drift.commits` (prefixed `<` dropped / `>` added when branches diverged). Prune outdated notes in `repo_file` if tracked assumptions shifted, and briefly flag updated `file:line` references when recent commits touch the current topic. Stay silent about unrelated drift unless the user asked for a catchup summary.
-- `dirty` is `true`: When `dirty_files` touch the current topic, inspect the live working tree and `git diff` so explanations match current code.
+- If `initialized` is `false`, read `competencies_file` if non-empty and orient yourself lightly in the repo without over-reading. Create `repo_file` only when there is something worth remembering.
+- If `initialized` is `true`, load `competencies_file` and `repo_file` if not yet in context.
+- If `drift.status` is `"changed"`, inspect `drift.diff_stat` and `drift.commits` (`<` dropped / `>` added when diverged). Prune stale notes in `repo_file` and briefly flag shifted `file:line` references touching the current topic; stay silent on unrelated drift unless asked.
+- If `dirty` is `true` and `dirty_files` touch the current topic (or `dirty_truncated > 0`), inspect the live working tree and `git diff`.
 
 ## 3. Update Memory Sparsely and Save
 
-Update `repo_file` or `competencies.md` only when new evidence appears. Valid triggers are a demonstrated mental model (not just "got it"), a resolved or newly surfaced gap, a durable cross-repo skill, or a vision disagreement. Prune outdated entries rather than appending history logs.
+Update notes only on concrete evidence: a demonstrated mental model, a resolved or new gap, a durable cross-repo skill, or a disagreement between current code and the user's vision. Prune outdated entries instead of appending history logs.
 
-Repository notes (`repo_file`):
+- `repo_file`: project-specific understanding, open questions/gaps (with `file:line`), and open vision disagreements (current behavior vs desired behavior).
+- `competencies_file`: durable cross-repo technical skills and learning goals.
 
-```markdown
-# <RepoName> Notes
-
-Current Understanding:
-- `<Subsystem/Topic>`: <concise note on what the user grasps and at what depth>
-
-Open Questions and Gaps:
-- `<Topic>` (`path/to/file.ts:42`): <unresolved question or area flagged to explore>
-
-Vision Disagreements:
-- `<Area>` (`path/to/file.ts:10`): Current code does X; user wants Y (status: open, handed off, or resolved).
-```
-
-General competencies (`competencies_file`, cross-repo skills only):
-
-```markdown
-# General Competencies
-
-Durable cross-repository technical understanding and mental models. Keep entries concise and evidence-based.
-
-Solid:
-- `<Concept/Domain>`: <short evidence-based note>
-
-Developing:
-- `<Concept/Domain>`: <current mental model and nuance being built>
-
-Learning Goals:
-- `<Concept/Domain>`: <explicitly stated interest or recurring theme>
-```
-
-After editing notes or reconciling drift, run `save` once. It records current committed `HEAD` in `state.json` (when `repo_file` exists) and commits `$MENTOR_HOME` quietly:
+After editing notes or reconciling drift, run `save` once to record current `HEAD` (when `repo_file` exists) and migrate pre-commit `--init-<path12>.md` notes automatically after commit 1:
 
 ```bash
-python3 <skill-dir>/scripts/catchup-state.py save [--repo <path>] "<brief summary>"
+python3 <skill-dir>/scripts/catchup-state.py save [--repo <path>]
 ```

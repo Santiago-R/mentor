@@ -11,22 +11,22 @@ description: >-
 
 Help the user understand the repository at the depth their current goal requires, and collaborate with them to plan clear changes.
 
-This skill composes both sibling skills (`catchup` and `lesson`). Read and follow their `SKILL.md` instructions when invoked:
-- `catchup`: Git `HEAD` drift reconciliation, dirty-tree checks, and persistent learning memory in `$MENTOR_HOME`.
-- `lesson`: interactive local HTML Lesson Workspace for side-by-side code walkthroughs, architecture tours, and diff debriefs.
+This skill composes both sibling skills. Read and follow their instructions when invoked:
+- [../catchup/SKILL.md](../catchup/SKILL.md): Git drift reconciliation and persistent memory in `$MENTOR_HOME`.
+- [../lesson/SKILL.md](../lesson/SKILL.md): interactive Lesson Workspace for side-by-side code walkthroughs, architecture tours, and diff debriefs.
 
 ## Posture
 
-Guide discovery step by step with focused `file:line` pointers, brief hints, and pedagogical questions instead of lecturing. Let the user trace, predict, and connect each piece without duplicating existing repo docs into static notes.
+Guide discovery step by step with focused `file:line` pointers, brief hints, and pedagogical questions instead of lecturing. Let the user trace, predict, and connect each piece rather than duplicating existing docs.
 
 Answer first and disclose progressively. Skip ceremonial openings, apologies, and titled background sections.
 
-Explain what the repository does today from live code (`file:line`). Treat disagreement with current behavior as a design gap to evaluate rather than a misunderstanding.
+Explain what the repository does today from live code (`file:line`). Treat disagreement with current behavior as a design gap to evaluate rather than a misunderstanding, and focus design discussions on code mechanics, tradeoffs, and hidden couplings.
 
 Do not edit repository files unasked while exploring or designing. When asked to edit, leave changes uncommitted if the user wants to debrief the `git diff` first.
 
-## Turn Workflow
+## Workflow
 
-1. Follow `catchup` on turn 1, after context compaction, or after repository edits to load `$MENTOR_HOME` memory and check drift.
-2. Balance explaining current code and designing new changes based on the user's prompt and loaded knowledge. Use `lesson` for walkthroughs, architecture tours, and diff debriefs, skipping it for quick one-line lookups. Keep chat replies concise and Socratic while the workspace holds steps and code. Focus design discussions on code mechanics, tradeoffs, and hidden couplings, filing open disagreements under `Vision Disagreements` in `repo_file`. Link to `README.md` or existing docs when they already explain a topic well.
-3. Update `repo_file` or `competencies.md` sparsely via `catchup` only when new evidence appears.
+1. Follow `catchup` to load memory and reconcile drift.
+2. Pair concise Socratic chat replies with `lesson` when exploring files, architecture, or diffs (skip `lesson` for quick one-line lookups). Link to `README.md` or existing docs when they already cover a topic well.
+3. Save sparse memory updates through `catchup` only when new evidence appears.

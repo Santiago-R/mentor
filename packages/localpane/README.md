@@ -2,40 +2,32 @@
 
 Ephemeral companion server on localhost for CLI tools and scripts that open a live browser UI.
 
-Each instance binds to `127.0.0.1:0` and is reused by key, recovering automatically from stale server records. The `push` function uses only the Python standard library (never importing Starlette or Uvicorn). It posts updates live to a running server or saves them to SQLite when no server is running.
+Each instance binds to `127.0.0.1:0` under a per-key lock file and is reused by key, recovering automatically from stale server records.
 
-Built-in behavior:
-- FastAPI-style routing (`@pane.get`, `@pane.post`, auto-JSON dict/list returns, `{"detail": ...}` HTTP errors, direct ASGI callable)
-- Live SSE updates (`asyncio.Condition` and `JSONServerSentEvent`) with event-driven idle auto-exit
-- Safe local defaults: `TrustedHostMiddleware(["127.0.0.1", "localhost"])`, same-origin `Origin` checks on `POST`, and `Cache-Control: no-store`
+Built-in protocol:
+- `GET /api/state` (optional `?id=<entry_id>`) returning `{"state": {...}, "active_id": "...", "history": [...], "instance_key": "..."}`
+- `POST /api/state` updating SQLite history and broadcasting an SSE `"state"` event on `GET /events`
+- Exact same-origin `Origin` checks on all mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), `Content-Type: application/json` enforcement on `POST /api/state`, `TrustedHostMiddleware(["127.0.0.1", "localhost"])`, and `Cache-Control: no-store` on `/api/*` and `/events`
+- Direct `http.client` loopback requests (immune to `HTTP_PROXY`/`http_proxy`)
+- Event-driven idle auto-exit and optional detached daemon startup (`--daemon`)
 
 ## Usage
 
-Start a server for a static UI directory and push JSON updates from any producer script:
-
-```python
-from localpane import LocalPane, push
-
-# Producer CLI (stdlib-only, fast):
-push("build-monitor", key="./my-app", payload={"passed": 42, "failed": 0})
-
-# Companion UI server:
-pane = LocalPane("build-monitor", key="./my-app", static_dir="./ui")
-pane.run(open=True)
-```
-
-Add custom routes on the same pane using Starlette request objects and `HTTPException`:
+Use `push()` (or `localpane push` / `localpane serve --daemon`) for fast stdlib-only calls that never import Starlette or Uvicorn, or define a `LocalPane` to serve custom routes and push updates:
 
 ```python
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from localpane import LocalPane
+from localpane import LocalPane, push
 
-pane = LocalPane("log-viewer", key="/var/log/app", static_dir="./ui", history_limit=10)
+# Producer (stdlib-only; pushes live if running or saves to SQLite):
+push("build-monitor", {"title": "Run 42", "passed": 42, "failed": 0}, key="./my-app")
 
+# Optional custom routes:
+pane = LocalPane("build-monitor", key="./my-app", static_dir="./ui", history_limit=10)
 @pane.get("/api/summary")
 async def summary():
-    return {"status": "ok", "lines": 120}
+    return {"status": "ok"}
 
 @pane.get("/api/search")
 def search(request: Request):
@@ -44,14 +36,14 @@ def search(request: Request):
         raise HTTPException(400, "Missing query parameter 'q'")
     return {"query": q, "matches": []}
 
-pane.run()
+pane.run(open=True)
 ```
 
-You can also push payloads from a file or stdin, or start the static server from the command line:
+Or from the command line:
 
 ```bash
-localpane push --app build-monitor --key ./my-app < status.json
-localpane serve --app build-monitor --key ./my-app --static ./ui --open
+localpane push build-monitor --key ./my-app --static ./ui --open < status.json
+localpane serve build-monitor --key ./my-app --static ./ui --daemon --open
 ```
 
-> **Security note:** `localpane` binds to `127.0.0.1` with `TrustedHostMiddleware` and rejects cross-origin `Origin` headers on `POST`. Any local process on the machine can still `POST` to the loopback port.
+> **Security note:** Browser writes are restricted to exact same-origin (`http://<host>`), and `POST /api/state` requires `Content-Type: application/json`. Any local process that can reach `127.0.0.1` can `POST` to `/api/state`.

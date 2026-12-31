@@ -38,7 +38,7 @@ html, body {
 .workspace {
   display: grid;
   grid-template-columns: minmax(340px, 42%) 1fr;
-  height: 100vh;
+  height: 100%;
 }
 .lesson-pane {
   background: var(--panel);
@@ -71,9 +71,6 @@ html, body {
 }
 .live-dot.disconnected {
   background: #f59e0b;
-}
-#lesson-kicker {
-  flex: none;
 }
 .history-select {
   flex: 1;

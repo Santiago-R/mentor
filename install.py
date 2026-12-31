@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -16,32 +17,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_ROOT = REPO_ROOT / "skills"
+VENV_DIR = REPO_ROOT / ".venv"
+VENV_PYTHON = VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 STATE_SCRIPT = SKILLS_ROOT / "catchup" / "scripts" / "catchup-state.py"
 VENDOR_DIR = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor"
+VENDOR_MANIFEST = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor-manifest.json"
 SKILL_DEPS: dict[str, tuple[str, ...]] = {"mentor": ("catchup", "lesson")}
-
-VENDOR_ASSETS = (
-    (
-        "diff2html.min.css",
-        "https://cdn.jsdelivr.net/npm/diff2html@3.8.34/bundles/css/diff2html.min.css",
-        "1ef9da449d2372613223d55e863e79f90f8775be46b3772acee4eed6fb5b0d9e",
-    ),
-    (
-        "diff2html-ui.min.js",
-        "https://cdn.jsdelivr.net/npm/diff2html@3.8.34/bundles/js/diff2html-ui.min.js",
-        "7cd9a13070541b50f8d8a44259e8dc1dc31f9ad946181e9153afb2bcb4f13a91",
-    ),
-    (
-        "hljs-dark.min.css",
-        "https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github-dark.min.css",
-        "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
-    ),
-    (
-        "hljs-light.min.css",
-        "https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github.min.css",
-        "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066",
-    ),
-)
 
 HARNESSES = (
     (".agents", ".agents/skills"),
@@ -53,6 +34,37 @@ HARNESSES = (
     (".pi", ".pi/agent/skills"),
     (".cursor", ".cursor/skills"),
 )
+
+
+class InstallError(RuntimeError):
+    """Raised when installation setup fails."""
+
+
+def load_vendor_assets() -> list[tuple[str, str, str]]:
+    try:
+        entries = json.loads(VENDOR_MANIFEST.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise TypeError("manifest root must be a JSON array")
+        assets: list[tuple[str, str, str]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise TypeError("manifest entry must be an object")
+            filename = entry["file"]
+            url = entry["url"]
+            sha = entry["sha256"]
+            if (
+                not isinstance(filename, str)
+                or not filename
+                or Path(filename).name != filename
+                or filename in {".", ".."}
+            ):
+                raise ValueError(f"invalid vendor filename: {filename!r}")
+            if not isinstance(url, str) or not url or not isinstance(sha, str) or not sha:
+                raise ValueError(f"invalid url/sha256 for {filename!r}")
+            assets.append((filename, url, sha))
+        return assets
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise InstallError(f"cannot read vendor manifest {VENDOR_MANIFEST}: {exc}") from exc
 
 
 def discover_targets(custom: list[str], home: Path) -> list[Path]:
@@ -77,8 +89,7 @@ def discover_skills(selected: list[str], expand_deps: bool = True) -> list[Path]
         return list(available.values())
     missing = [name for name in selected if name not in available]
     if missing:
-        print(f"Error: unknown skill(s): {', '.join(missing)} (available: {', '.join(available)})", file=sys.stderr)
-        sys.exit(1)
+        raise InstallError(f"unknown skill(s): {', '.join(missing)} (available: {', '.join(available)})")
     ordered: list[str] = []
     for name in selected:
         if name not in ordered:
@@ -87,8 +98,7 @@ def discover_skills(selected: list[str], expand_deps: bool = True) -> list[Path]
             added = [dep for dep in SKILL_DEPS.get(name, ()) if dep not in ordered]
             missing_deps = [dep for dep in added if dep not in available]
             if missing_deps:
-                print(f"Error: missing required sibling skill(s) for {name}: {', '.join(missing_deps)}", file=sys.stderr)
-                sys.exit(1)
+                raise InstallError(f"missing required sibling skill(s) for {name}: {', '.join(missing_deps)}")
             if added:
                 print(f"Including required sibling skill(s) for {name}: {', '.join(added)}")
                 ordered.extend(added)
@@ -97,16 +107,19 @@ def discover_skills(selected: list[str], expand_deps: bool = True) -> list[Path]
 
 def ensure_venv() -> None:
     if not shutil.which("uv"):
-        print("Error: uv is required. Install uv from https://docs.astral.sh/uv/ and re-run.", file=sys.stderr)
-        sys.exit(1)
-    print(f"Syncing Python environment at {REPO_ROOT / '.venv'} with uv...")
-    subprocess.run(["uv", "sync", "--project", str(REPO_ROOT), "--frozen", "--no-dev"], check=True)
+        raise InstallError("uv is required. Install uv from https://docs.astral.sh/uv/ and re-run.")
+    print(f"Syncing Python environment at {VENV_DIR} with uv...")
+    try:
+        subprocess.run(["uv", "sync", "--project", str(REPO_ROOT), "--frozen", "--no-dev"], check=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise InstallError(f"uv sync failed: {exc}") from exc
 
 
 def ensure_vendor_assets() -> None:
+    assets = load_vendor_assets()
     VENDOR_DIR.mkdir(parents=True, exist_ok=True)
-    expected_names = {filename for filename, _, _ in VENDOR_ASSETS}
-    for filename, url, expected_sha in VENDOR_ASSETS:
+    expected_names = {filename for filename, _, _ in assets}
+    for filename, url, expected_sha in assets:
         dest = VENDOR_DIR / filename
         if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == expected_sha:
             continue
@@ -115,26 +128,22 @@ def ensure_vendor_assets() -> None:
             with urllib.request.urlopen(url, timeout=30) as resp:
                 data = resp.read()
         except (urllib.error.URLError, OSError) as exc:
-            print(f"Error: failed to download {filename} from {url}: {exc}", file=sys.stderr)
-            sys.exit(1)
+            raise InstallError(f"failed to download {filename} from {url}: {exc}") from exc
         actual_sha = hashlib.sha256(data).hexdigest()
         if actual_sha != expected_sha:
-            print(
-                f"Error: SHA-256 mismatch for {filename} (expected {expected_sha}, got {actual_sha})",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+            raise InstallError(f"SHA-256 mismatch for {filename} (expected {expected_sha}, got {actual_sha})")
         tmp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=VENDOR_DIR, prefix=f".{filename}-", suffix=".tmp", delete=False) as fh:
                 tmp_path = Path(fh.name)
                 fh.write(data)
+            if dest.is_dir() and not dest.is_symlink():
+                shutil.rmtree(dest)
             os.replace(tmp_path, dest)
         except OSError as exc:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
-            print(f"Error: failed to write {dest}: {exc}", file=sys.stderr)
-            sys.exit(1)
+            raise InstallError(f"failed to write {dest}: {exc}") from exc
 
     for entry in VENDOR_DIR.iterdir():
         if entry.name not in expected_names:
@@ -145,72 +154,78 @@ def ensure_vendor_assets() -> None:
 
 
 def init_mentor_home(mentor_home: Path) -> None:
+    if not VENV_PYTHON.is_file():
+        raise InstallError(f"Python environment not found at {VENV_DIR}")
     env = {**os.environ, "MENTOR_HOME": str(mentor_home)}
-    subprocess.run([sys.executable, str(STATE_SCRIPT), "init"], env=env, check=True)
-
-
-def read_link(path: Path) -> str | None:
-    return os.readlink(path) if path.is_symlink() else None
-
-
-def points_to_src(dest: Path, existing: str, src: Path) -> bool:
-    if os.name == "nt":
-        normalized = f"\\\\{existing[8:]}" if existing.startswith("\\\\?\\UNC\\") else existing.removeprefix("\\\\?\\")
-    else:
-        normalized = existing
     try:
-        src_resolved = src.resolve()
-        candidate = Path(normalized)
-        if candidate.is_absolute():
-            return candidate.resolve() == src_resolved
-        return (dest.parent / candidate).resolve() == src_resolved
+        subprocess.run([str(VENV_PYTHON), str(STATE_SCRIPT), "init"], env=env, capture_output=True, text=True, check=True)
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.strip() or exc.stdout.strip() or str(exc)
+        raise InstallError(f"failed to initialize {mentor_home}: {detail}") from exc
+    except OSError as exc:
+        raise InstallError(f"failed to initialize {mentor_home}: {exc}") from exc
+    print(f"Initialized: {mentor_home}")
+
+
+def points_to_src(dest: Path, src: Path) -> bool:
+    if not dest.is_symlink():
+        return False
+    try:
+        return dest.resolve() == src.resolve()
     except OSError:
         return False
 
 
 def install_one(target_dir: Path, src: Path, force: bool) -> bool:
     dest = target_dir / src.name
-    target_dir.mkdir(parents=True, exist_ok=True)
-    existing = read_link(dest)
-    if existing is not None:
-        if points_to_src(dest, existing, src):
-            print(f"Already linked: {dest} -> {src}")
-            return True
-        if not force:
-            print(f"Error: {dest} points to {existing} (re-run with --force to replace).", file=sys.stderr)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if dest.is_symlink():
+            if points_to_src(dest, src):
+                print(f"Already linked: {dest} -> {src}")
+                return True
+            if not force:
+                print(f"Error: {dest} points to {os.readlink(dest)} (re-run with --force to replace).", file=sys.stderr)
+                return False
+            dest.unlink()
+        elif dest.exists():
+            print(f"Error: {dest} already exists as a regular file or directory; refusing to overwrite.", file=sys.stderr)
             return False
-        dest.unlink()
-    elif dest.exists():
-        print(f"Error: {dest} already exists as a regular file or directory; refusing to overwrite.", file=sys.stderr)
+        os.symlink(src, dest, target_is_directory=True)
+        print(f"Linked: {dest} -> {src}")
+        return True
+    except OSError as exc:
+        print(f"Error: could not link {dest} -> {src}: {exc}", file=sys.stderr)
         return False
-    os.symlink(src, dest, target_is_directory=True)
-    print(f"Linked: {dest} -> {src}")
-    return True
 
 
 def uninstall_one(target_dir: Path, src: Path, force: bool) -> bool:
     dest = target_dir / src.name
-    existing = read_link(dest)
-    if existing is not None:
-        if points_to_src(dest, existing, src) or force:
-            dest.unlink()
-            print(f"Removed: {dest}")
+    try:
+        if dest.is_symlink():
+            if points_to_src(dest, src) or force:
+                dest.unlink()
+                print(f"Removed: {dest}")
+            else:
+                print(f"Skipped: {dest} points elsewhere ({os.readlink(dest)})")
+        elif dest.exists():
+            print(f"Skipped: {dest} is not a symlink")
         else:
-            print(f"Skipped: {dest} points elsewhere ({existing})")
-    elif dest.exists():
-        print(f"Skipped: {dest} is not a symlink")
-    else:
-        print(f"Not installed: {dest}")
-    return True
+            print(f"Not installed: {dest}")
+        return True
+    except OSError as exc:
+        print(f"Error: could not remove {dest}: {exc}", file=sys.stderr)
+        return False
 
 
 def warn_broken_dependents(target_dir: Path, removed_names: set[str]) -> None:
     for parent, deps in SKILL_DEPS.items():
         parent_dest = target_dir / parent
-        if not (parent_dest.exists() or read_link(parent_dest) is not None):
+        if not (parent_dest.exists() or parent_dest.is_symlink()):
             continue
         for dep in deps:
-            if dep in removed_names and not ((target_dir / dep).exists() or read_link(target_dir / dep) is not None):
+            dep_dest = target_dir / dep
+            if dep in removed_names and not (dep_dest.exists() or dep_dest.is_symlink()):
                 print(
                     f"Warning: removed {dep} in {target_dir}, which is required by installed {parent} skill.",
                     file=sys.stderr,
@@ -222,46 +237,53 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="install.py", description=__doc__, epilog=epilog)
     parser.add_argument("--target", dest="targets", action="append", default=[], metavar="DIR", help="Install/uninstall into a specific skills directory (repeatable).")
     parser.add_argument("--skill", dest="skills", action="append", default=[], metavar="NAME", help="Install/uninstall specific skill(s) only (repeatable; default: all).")
-    parser.add_argument("--setup-only", action="store_true", help="Install Python .venv, verified frontend vendor assets, and initialize $MENTOR_HOME without linking skills.")
     parser.add_argument("--force", action="store_true", help="Replace an existing skill symlink pointing elsewhere.")
-    parser.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--setup-only", action="store_true", help="Install Python .venv, verified frontend vendor assets, and initialize $MENTOR_HOME without linking skills.")
+    mode.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
     args = parser.parse_args(argv)
+
+    if args.setup_only and (args.targets or args.skills):
+        parser.error("--setup-only cannot be combined with --target or --skill.")
 
     home = Path.home()
     mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor").expanduser()
 
-    skill_srcs: list[Path] = []
-    if not args.setup_only:
-        skill_srcs = discover_skills(args.skills, expand_deps=not args.uninstall)
-        if not skill_srcs:
-            print(f"Error: no skills found under {SKILLS_ROOT}", file=sys.stderr)
-            return 1
+    try:
+        skill_srcs: list[Path] = []
+        if not args.setup_only:
+            skill_srcs = discover_skills(args.skills, expand_deps=not args.uninstall)
+            if not skill_srcs:
+                raise InstallError(f"no skills found under {SKILLS_ROOT}")
 
-    selected_names = {p.name for p in skill_srcs}
-    needs_lesson_assets = args.setup_only or "lesson" in selected_names
-    needs_home_init = args.setup_only or "catchup" in selected_names
+        selected_names = {p.name for p in skill_srcs}
+        needs_lesson_assets = args.setup_only or "lesson" in selected_names
+        needs_home_init = args.setup_only or "catchup" in selected_names
 
-    if not args.uninstall:
-        ensure_venv()
-        if needs_lesson_assets:
-            ensure_vendor_assets()
+        if not args.uninstall:
+            ensure_venv()
+            if needs_lesson_assets:
+                ensure_vendor_assets()
 
-    if args.setup_only:
-        init_mentor_home(mentor_home)
-        return 0
+        if args.setup_only:
+            init_mentor_home(mentor_home)
+            return 0
 
-    targets = discover_targets(args.targets, home)
-    action = uninstall_one if args.uninstall else install_one
-    ok = True
-    for target in targets:
-        target_ok = all(action(target, src, args.force) for src in skill_srcs)
-        ok = ok and target_ok
-        if args.uninstall:
-            warn_broken_dependents(target, selected_names)
+        targets = discover_targets(args.targets, home)
+        action = uninstall_one if args.uninstall else install_one
+        ok = True
+        for target in targets:
+            results = [action(target, src, args.force) for src in skill_srcs]
+            ok = ok and all(results)
+            if args.uninstall:
+                warn_broken_dependents(target, selected_names)
 
-    if not args.uninstall and ok and needs_home_init:
-        init_mentor_home(mentor_home)
-    return 0 if ok else 1
+        if not args.uninstall and ok and needs_home_init:
+            init_mentor_home(mentor_home)
+        return 0 if ok else 1
+    except InstallError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

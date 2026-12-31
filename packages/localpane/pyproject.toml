@@ -4,11 +4,17 @@ version = "0.1.0"
 description = "Ephemeral companion server on localhost with FastAPI-style routing, stdlib push, live SSE updates, and idle auto-exit."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "starlette>=0.40",
     "sse-starlette>=2.1",
     "uvicorn>=0.30",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.0",
 ]
 
 [project.scripts]
