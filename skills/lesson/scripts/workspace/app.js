@@ -335,8 +335,8 @@ async function showCode(rawPath, rawRange, cue, diffSpec) {
   }
 
   const url = diff
-    ? `/api/diff?spec=${encodeURIComponent(diff)}${relPath ? `&path=${encodeURIComponent(relPath)}` : ""}`
-    : `/api/file?path=${encodeURIComponent(relPath)}`;
+    ? `api/diff?spec=${encodeURIComponent(diff)}${relPath ? `&path=${encodeURIComponent(relPath)}` : ""}`
+    : `api/file?path=${encodeURIComponent(relPath)}`;
   let res;
   try {
     res = await fetch(url);
@@ -470,7 +470,7 @@ async function loadHistoryLesson(entryId) {
   const seq = ++lessonRequestSeq;
   let res;
   try {
-    res = await fetch(`/api/state?id=${encodeURIComponent(entryId)}`);
+    res = await fetch(`api/state?id=${encodeURIComponent(entryId)}`);
   } catch {
     if (seq !== lessonRequestSeq) return;
     showLoadError("Failed to fetch lesson from workspace server.");
@@ -490,7 +490,7 @@ async function refreshLesson(onlyIfChanged = false, metadataOnly = false) {
   const seq = ++lessonRequestSeq;
   let res;
   try {
-    res = await fetch("/api/state");
+    res = await fetch("api/state");
   } catch {
     if (seq !== lessonRequestSeq) return;
     if (!onlyIfChanged && !metadataOnly) showLoadError("Failed to fetch lesson from workspace server.");
@@ -544,7 +544,7 @@ function init() {
 
   // Subscribe to SSE before fetching initial state so no push can slip into the gap.
   const dot = document.querySelector(".live-dot");
-  const es = new EventSource("/events");
+  const es = new EventSource("events");
   es.addEventListener("open", () => {
     if (dot) dot.classList.remove("disconnected");
     if (!hasConnectedOnce) {

@@ -1,9 +1,8 @@
-"""Ephemeral companion server on localhost backed by Starlette and Uvicorn."""
+"""Single-hub-per-app companion server on localhost backed by Starlette and Uvicorn."""
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import os
 import socket
@@ -30,58 +29,27 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from localpane.client import find_server, push, spawn_detached
+from localpane.client import HEALTH_PATH, _find_matching_server
 from localpane.store import (
     HistoryStore,
-    PushResult,
+    PaneInstance,
     ServerInfo,
     cache_root,
     cleanup_server_state,
+    pane_path,
     server_lock,
     server_state_path,
-    sweep_stale_servers,
     write_json_atomic,
 )
 
-STATE_PATH = "/api/state"
-EVENTS_PATH = "/events"
 EVENT_NAME = "state"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-
-
-def _is_async_callable(fn: Callable[..., Any]) -> bool:
-    return inspect.iscoroutinefunction(fn) or (
-        not inspect.isfunction(fn) and not inspect.ismethod(fn) and inspect.iscoroutinefunction(getattr(fn, "__call__", None))
-    )
-
-
-def _takes_request(fn: Callable[..., Any]) -> bool:
-    return any(
-        p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
-        for p in inspect.signature(fn).parameters.values()
-    )
-
-
-def _adapt_endpoint(fn: Callable[..., Any]):
-    takes_request = _takes_request(fn)
-    is_async = _is_async_callable(fn)
-
-    async def endpoint(request: Request) -> Response:
-        if is_async:
-            result = await (fn(request) if takes_request else fn())
-        else:
-            result = await asyncio.to_thread(fn, request) if takes_request else await asyncio.to_thread(fn)
-        if isinstance(result, Response):
-            return result
-        return JSONResponse(result)
-
-    return endpoint
 
 
 def _reset_runtime_state(state: Any) -> None:
     state.cond = asyncio.Condition()
     state.version = 0
-    state.latest_payload = None
+    state.latest_by_key: dict[str, tuple[int, dict[str, Any]]] = {}
     state.active_sse = 0
     state.no_clients_event = asyncio.Event()
     state.no_clients_event.set()
@@ -100,14 +68,12 @@ def _detach_stdio() -> None:
 
 
 class LocalPane:
-    """Decorator-driven ASGI companion server with live SSE and idle auto-exit."""
+    """Single-hub-per-app companion server hosting pane instances at /p/{pane_id}/."""
 
     def __init__(
         self,
         app: str,
         *,
-        key: str = "default",
-        store_key: str | None = None,
         static_dir: Path | str | None = None,
         history_limit: int = 1,
         dedup_key: Callable[[dict[str, Any]], str] | None = None,
@@ -116,8 +82,6 @@ class LocalPane:
         cache_dir: Path | str | None = None,
     ) -> None:
         self.app_name = app
-        self.key = key
-        self.store_key = store_key if store_key is not None else key
         self.static_dir = Path(static_dir) if static_dir is not None else None
         self.history_limit = max(1, history_limit)
         self.dedup_key = dedup_key
@@ -125,7 +89,7 @@ class LocalPane:
         self.idle_timeout = idle_timeout
         self.cache_dir = cache_root(app, cache_dir=cache_dir)
         self._explicit_cache_dir = cache_dir
-        self.server_file = server_state_path(self.cache_dir, key)
+        self.server_file = server_state_path(self.cache_dir)
         self.history = HistoryStore(
             self.cache_dir / "state.db",
             limit=self.history_limit,
@@ -135,45 +99,21 @@ class LocalPane:
         self._user_routes: list[BaseRoute] = []
         self._asgi_app: Starlette | None = None
 
-    def find_server(self, *, timeout: float = 2.0) -> ServerInfo | None:
-        return find_server(self.app_name, key=self.key, cache_dir=self._explicit_cache_dir, timeout=timeout)
-
-    def start_detached(
+    def register(
         self,
-        argv: list[str],
+        key: str = "default",
         *,
-        port: int = 0,
-        open: bool = False,
-        emit_json: bool = True,
-    ) -> dict[str, Any]:
-        existing = self.find_server()
-        if existing is not None and (port == 0 or existing.port == port):
-            info: dict[str, Any] = {"port": existing.port, "url": existing.url, "reused": True}
-        else:
-            info = spawn_detached(argv)
-        if open:
-            webbrowser.open(info["url"])
-        if emit_json:
-            print(json.dumps(info), flush=True)
-        return info
-
-    def push(self, payload: dict[str, Any], *, start_argv: list[str] | None = None, timeout: float = 5.0) -> PushResult:
-        return push(
-            self.app_name,
-            payload,
-            key=self.key,
-            store_key=self.store_key,
-            dedup_key=self.dedup_key,
-            item_title=self.item_title,
-            history_limit=self.history_limit,
-            cache_dir=self._explicit_cache_dir,
-            start_argv=start_argv,
-            timeout=timeout,
-        )
+        store_key: str | None = None,
+        meta: dict[str, Any] | None = None,
+        migrate_from: str | None = None,
+    ) -> PaneInstance:
+        return self.history.register_instance(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
 
     def route(self, path: str, *, methods: list[str] | None = None):
+        sub = path if path.startswith("/") else f"/{path}"
+
         def decorator(fn: Callable[..., Any]):
-            self._user_routes.append(Route(path, _adapt_endpoint(fn), methods=methods or ["GET"]))
+            self._user_routes.append(Route(sub, fn, methods=methods or ["GET"]))
             self._asgi_app = None
             return fn
 
@@ -185,22 +125,20 @@ class LocalPane:
     def post(self, path: str):
         return self.route(path, methods=["POST"])
 
-    def put(self, path: str):
-        return self.route(path, methods=["PUT"])
-
-    def delete(self, path: str):
-        return self.route(path, methods=["DELETE"])
-
-    def mount(self, path: str, asgi_app: Any) -> None:
-        self._user_routes.append(Mount(path, app=asgi_app))
-        self._asgi_app = None
-
-    def _build_payload(self, payload: dict[str, Any], active_id: str, history: list[dict[str, str]]) -> dict[str, Any]:
+    def _build_payload(
+        self,
+        inst: PaneInstance,
+        payload: dict[str, Any],
+        active_id: str,
+        history: list[dict[str, str]],
+    ) -> dict[str, Any]:
         return {
             "state": payload,
             "active_id": active_id,
             "history": history,
-            "instance_key": self.key,
+            "pane_id": inst.pane_id,
+            "key": inst.key,
+            "store_key": inst.store_key,
         }
 
     def build_app(self, *, _on_ready: Callable[[], None] | None = None) -> Starlette:
@@ -228,7 +166,7 @@ class LocalPane:
                         return
 
                 path = scope.get("path", "")
-                add_no_store = path.startswith("/api/") or path == EVENTS_PATH
+                add_no_store = path == HEALTH_PATH or (path.startswith("/p/") and ("/api/" in path or path.endswith("/events")))
 
                 async def send_wrapper(message: Any) -> None:
                     if add_no_store and message["type"] == "http.response.start":
@@ -269,17 +207,38 @@ class LocalPane:
                     except asyncio.CancelledError:
                         pass
 
+        class PaneInstanceMiddleware:
+            def __init__(self, asgi_app: Any) -> None:
+                self.asgi_app = asgi_app
+
+            async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+                if scope["type"] == "http":
+                    pane_id = str(scope.get("path_params", {}).get("pane_id", ""))
+                    inst = await asyncio.to_thread(pane.history.get_instance, pane_id)
+                    if inst is None:
+                        await JSONResponse({"detail": "Unknown pane"}, status_code=HTTPStatus.NOT_FOUND)(
+                            scope, receive, send
+                        )
+                        return
+                    scope.setdefault("state", {})["instance"] = inst
+                await self.asgi_app(scope, receive, send)
+
+        async def get_health(_request: Request) -> JSONResponse:
+            return JSONResponse({"app": pane.app_name})
+
         async def get_state(request: Request) -> JSONResponse:
+            inst: PaneInstance = request.state.instance
             entry_id = request.query_params.get("id", "")
             try:
-                payload, active_id, history = await asyncio.to_thread(pane.history.read, pane.store_key, entry_id)
+                payload, active_id, history = await asyncio.to_thread(pane.history.read, inst.store_key, entry_id)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Unable to read state: {exc}") from exc
             if entry_id and payload is None:
                 raise HTTPException(HTTPStatus.NOT_FOUND, "State not found")
-            return JSONResponse(pane._build_payload(payload or {}, active_id, history))
+            return JSONResponse(pane._build_payload(inst, payload or {}, active_id, history))
 
         async def post_state(request: Request) -> JSONResponse:
+            inst: PaneInstance = request.state.instance
             content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if content_type != "application/json":
                 raise HTTPException(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json")
@@ -292,35 +251,44 @@ class LocalPane:
                 raise HTTPException(HTTPStatus.BAD_REQUEST, "JSON root must be an object")
 
             try:
-                history, active_id = await asyncio.to_thread(pane.history.record, pane.store_key, body)
+                history, active_id = await asyncio.to_thread(pane.history.record, inst.store_key, body)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Unable to save state: {exc}") from exc
 
-            payload = pane._build_payload(body, active_id, history)
+            payload = pane._build_payload(inst, body, active_id, history)
             state = request.app.state
             async with state.cond:
-                state.latest_payload = payload
                 state.version += 1
+                state.latest_by_key[inst.store_key] = (state.version, payload)
                 state.cond.notify_all()
             return JSONResponse(payload)
 
         async def get_events(request: Request) -> EventSourceResponse:
+            initial: PaneInstance = request.state.instance
+            pane_id = initial.pane_id
             state = request.app.state
 
             async def event_generator():
                 state.active_sse += 1
                 state.no_clients_event.clear()
                 seen = state.version
+                sent_version = state.version
                 try:
                     yield ServerSentEvent(comment="connected")
                     while True:
                         async with state.cond:
                             await state.cond.wait_for(lambda: state.version != seen)
                             seen = state.version
-                            payload = state.latest_payload
-                        if await request.is_disconnected():
+                        inst = await asyncio.to_thread(pane.history.get_instance, pane_id)
+                        if inst is None:
                             return
-                        yield JSONServerSentEvent(data=payload, event=EVENT_NAME)
+                        entry = state.latest_by_key.get(inst.store_key)
+                        if entry is not None and entry[0] > sent_version:
+                            sent_version = entry[0]
+                            if await request.is_disconnected():
+                                return
+                            data = {**entry[1], "pane_id": inst.pane_id, "key": inst.key, "store_key": inst.store_key}
+                            yield JSONServerSentEvent(data=data, event=EVENT_NAME)
                 finally:
                     state.active_sse -= 1
                     state.last_activity = time.monotonic()
@@ -329,14 +297,19 @@ class LocalPane:
 
             return EventSourceResponse(event_generator(), ping=15, sep="\n")
 
-        routes: list[BaseRoute] = [
-            Route(STATE_PATH, get_state, methods=["GET"]),
-            Route(STATE_PATH, post_state, methods=["POST"]),
-            Route(EVENTS_PATH, get_events, methods=["GET"]),
+        pane_routes: list[BaseRoute] = [
+            Route("/api/state", get_state, methods=["GET"]),
+            Route("/api/state", post_state, methods=["POST"]),
+            Route("/events", get_events, methods=["GET"]),
             *self._user_routes,
         ]
         if self.static_dir is not None:
-            routes.append(Mount("/", app=StaticFiles(directory=self.static_dir, html=True)))
+            pane_routes.append(Mount("/", app=StaticFiles(directory=self.static_dir, html=True)))
+
+        routes: list[BaseRoute] = [
+            Route(HEALTH_PATH, get_health, methods=["GET"]),
+            Mount("/p/{pane_id:str}", routes=pane_routes, middleware=[Middleware(PaneInstanceMiddleware)]),
+        ]
 
         middleware = [
             Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]),
@@ -358,20 +331,40 @@ class LocalPane:
             self._asgi_app = self.build_app()
         await self._asgi_app(scope, receive, send)
 
-    def run(self, *, port: int = 0, open: bool = False, emit_json: bool = True) -> ServerInfo | None:
+    def run(
+        self,
+        *,
+        port: int = 0,
+        key: str | None = None,
+        store_key: str | None = None,
+        meta: dict[str, Any] | None = None,
+        migrate_from: str | None = None,
+        open: bool = False,
+        emit_json: bool = True,
+    ) -> ServerInfo | None:
         if self.static_dir is not None and not self.static_dir.is_dir():
             raise FileNotFoundError(f"static directory does not exist: {self.static_dir}")
 
+        display_path = ""
+        if key is not None:
+            inst = self.register(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+            display_path = pane_path(inst.pane_id)
+
+        def _startup_info(p: int, *, reused: bool) -> dict[str, Any]:
+            if key is not None:
+                return {"port": p, "path": display_path, "url": f"http://127.0.0.1:{p}{display_path}", "reused": reused}
+            return {"port": p, "reused": reused}
+
         sock: socket.socket | None = None
         bound_port = 0
-        url = ""
-        with server_lock(self.cache_dir, self.key):
-            existing = self.find_server()
-            if existing is not None and (port == 0 or existing.port == port):
-                if open:
-                    webbrowser.open(existing.url)
+        with server_lock(self.cache_dir):
+            existing = _find_matching_server(self.app_name, port=port, cache_dir=self._explicit_cache_dir)
+            if existing is not None:
+                info = _startup_info(existing.port, reused=True)
+                if open and key is not None:
+                    webbrowser.open(info["url"])
                 if emit_json:
-                    print(json.dumps({"port": existing.port, "url": existing.url, "reused": True}), flush=True)
+                    print(json.dumps(info), flush=True)
                 return existing
 
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -381,26 +374,24 @@ class LocalPane:
                 sock.bind(("127.0.0.1", port))
                 sock.listen(128)
                 bound_port = sock.getsockname()[1]
-                url = f"http://127.0.0.1:{bound_port}/"
                 write_json_atomic(
                     self.server_file,
-                    {"port": bound_port, "url": url, "key": self.key, "pid": os.getpid()},
+                    {"port": bound_port, "app": self.app_name, "pid": os.getpid()},
                 )
             except Exception:
                 sock.close()
                 raise
 
-        sweep_stale_servers(self.cache_dir, exclude=self.server_file)
-
         detached = os.environ.get("_LOCALPANE_DETACHED") == "1"
+        ready_info = _startup_info(bound_port, reused=False)
 
         def on_ready() -> None:
             if emit_json:
-                print(json.dumps({"port": bound_port, "url": url, "reused": False}), flush=True)
+                print(json.dumps(ready_info), flush=True)
             if detached:
                 _detach_stdio()
-            if open:
-                threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+            if open and key is not None:
+                threading.Thread(target=webbrowser.open, args=(ready_info["url"],), daemon=True).start()
 
         try:
             asgi_app = self.build_app(_on_ready=on_ready)

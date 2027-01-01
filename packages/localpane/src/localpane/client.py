@@ -1,4 +1,4 @@
-"""Stdlib-only client for discovering, spawning, and pushing state to a LocalPane server."""
+"""Stdlib-only client for discovering, spawning, and pushing state to a LocalPane hub."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import threading
+import webbrowser
 from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
@@ -18,16 +19,18 @@ from localpane.store import (
     PushResult,
     ServerInfo,
     cache_root,
-    pid_alive,
+    pane_path,
     read_server_state,
     server_state_path,
 )
 
-__all__ = ["PushError", "PushResult", "find_server", "push", "spawn_detached"]
+HEALTH_PATH = "/api/health"
+
+__all__ = ["PushError", "PushResult", "find_server", "push", "spawn_detached", "start_detached"]
 
 
 class PushError(RuntimeError):
-    """Raised when a running LocalPane server rejects a pushed payload."""
+    """Raised when a running LocalPane hub rejects a pushed payload."""
 
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
@@ -65,27 +68,33 @@ def _loopback_json(
 def find_server(
     app: str,
     *,
-    key: str = "default",
     cache_dir: Path | str | None = None,
     timeout: float = 2.0,
 ) -> ServerInfo | None:
     root = cache_root(app, cache_dir=cache_dir)
-    server_file = server_state_path(root, key)
+    server_file = server_state_path(root)
     existing = read_server_state(server_file)
     if existing is None:
         return None
-    if existing.key == key and (existing.pid is None or pid_alive(existing.pid)):
+    if existing.app == app:
         try:
-            status, data = _loopback_json("GET", existing.port, "/api/state", timeout=timeout)
+            status, data = _loopback_json("GET", existing.port, HEALTH_PATH, timeout=timeout)
         except TimeoutError:
             return None
         except (OSError, http.client.HTTPException):
             pass
         else:
-            if status == HTTPStatus.OK and isinstance(data, dict) and data.get("instance_key") == key:
+            if status == HTTPStatus.OK and isinstance(data, dict) and data.get("app") == app:
                 return existing
     server_file.unlink(missing_ok=True)
     return None
+
+
+def _find_matching_server(app: str, *, port: int = 0, cache_dir: Path | str | None = None) -> ServerInfo | None:
+    existing = find_server(app, cache_dir=cache_dir)
+    if existing is not None and port != 0 and existing.port != port:
+        raise RuntimeError(f"server for app {app!r} is already running on port {existing.port}")
+    return existing
 
 
 def _terminate_proc(proc: subprocess.Popen[str]) -> None:
@@ -121,9 +130,12 @@ def push(
     *,
     key: str = "default",
     store_key: str | None = None,
+    meta: dict[str, Any] | None = None,
+    migrate_from: str | None = None,
     dedup_key: Callable[[dict[str, Any]], str] | None = None,
     item_title: Callable[[dict[str, Any]], str] | None = None,
     history_limit: int = 1,
+    port: int = 0,
     cache_dir: Path | str | None = None,
     start_argv: list[str] | None = None,
     timeout: float = 5.0,
@@ -132,14 +144,23 @@ def push(
         raise ValueError("Payload must be a JSON object (dict).")
 
     root = cache_root(app, cache_dir=cache_dir)
-    server_file = server_state_path(root, key)
-    existing = find_server(app, key=key, cache_dir=cache_dir)
+    server_file = server_state_path(root)
+    history = HistoryStore(
+        root / "state.db",
+        limit=history_limit,
+        dedup_key=dedup_key,
+        item_title=item_title,
+    )
+    existing = _find_matching_server(app, port=port, cache_dir=cache_dir)
+    instance = history.register_instance(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+    ppath = pane_path(instance.pane_id)
+
     if existing is not None:
         try:
             status, resp_data = _loopback_json(
                 "POST",
                 existing.port,
-                "/api/state",
+                f"{ppath}api/state",
                 body=payload,
                 timeout=timeout,
             )
@@ -148,28 +169,31 @@ def push(
         except (OSError, http.client.HTTPException):
             server_file.unlink(missing_ok=True)
         else:
-            if status == HTTPStatus.OK and isinstance(resp_data, dict) and resp_data.get("instance_key") == key:
-                return PushResult(status="pushed", running=True, port=existing.port, url=existing.url, reused=True)
+            if status == HTTPStatus.OK and isinstance(resp_data, dict) and resp_data.get("pane_id") == instance.pane_id:
+                return PushResult(
+                    status="pushed",
+                    running=True,
+                    port=existing.port,
+                    path=ppath,
+                    url=f"http://127.0.0.1:{existing.port}{ppath}",
+                    reused=True,
+                )
             detail = resp_data.get("detail") if isinstance(resp_data, dict) else str(resp_data or "")
             raise PushError(f"server rejected payload ({status}): {detail}", status_code=status)
 
-    history = HistoryStore(
-        root / "state.db",
-        limit=history_limit,
-        dedup_key=dedup_key,
-        item_title=item_title,
-    )
-    history.record(store_key if store_key is not None else key, payload)
+    history.record(instance.store_key, payload)
     if start_argv is not None:
         started = spawn_detached(start_argv)
+        bound_port = int(started["port"])
         return PushResult(
             status="pushed",
             running=True,
-            port=started["port"],
-            url=started["url"],
+            port=bound_port,
+            path=ppath,
+            url=f"http://127.0.0.1:{bound_port}{ppath}",
             reused=bool(started.get("reused", False)),
         )
-    return PushResult(status="saved", running=False)
+    return PushResult(status="saved", running=False, path=ppath)
 
 
 def spawn_detached(argv: list[str], *, timeout: float = 10.0) -> dict[str, Any]:
@@ -228,10 +252,47 @@ def spawn_detached(argv: list[str], *, timeout: float = 10.0) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         _terminate_proc(proc)
         raise RuntimeError(f"detached server returned invalid startup JSON: {line}") from exc
-    if not isinstance(parsed, dict) or "port" not in parsed or "url" not in parsed:
+    if not isinstance(parsed, dict) or "port" not in parsed:
         _terminate_proc(proc)
         raise RuntimeError(f"detached server returned unexpected startup payload: {line}")
     if parsed.get("reused"):
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=2)
     return parsed
+
+
+def start_detached(
+    app: str,
+    argv: list[str],
+    *,
+    key: str = "default",
+    store_key: str | None = None,
+    meta: dict[str, Any] | None = None,
+    migrate_from: str | None = None,
+    history_limit: int = 1,
+    port: int = 0,
+    cache_dir: Path | str | None = None,
+    open: bool = False,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    existing = _find_matching_server(app, port=port, cache_dir=cache_dir)
+    root = cache_root(app, cache_dir=cache_dir)
+    history = HistoryStore(root / "state.db", limit=history_limit)
+    inst = history.register_instance(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+    ppath = pane_path(inst.pane_id)
+
+    if existing is not None:
+        bound_port, reused = existing.port, True
+    else:
+        started = spawn_detached(argv, timeout=timeout)
+        bound_port, reused = int(started["port"]), bool(started.get("reused", False))
+
+    info: dict[str, Any] = {
+        "port": bound_port,
+        "path": ppath,
+        "url": f"http://127.0.0.1:{bound_port}{ppath}",
+        "reused": reused,
+    }
+    if open:
+        webbrowser.open(info["url"])
+    return info

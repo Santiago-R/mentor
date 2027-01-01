@@ -1,25 +1,39 @@
-"""Unit and integration tests for localpane."""
+"""Unit and integration tests for localpane single-hub-per-app architecture."""
 
 from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
+import uvicorn
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.testclient import TestClient
 
-from localpane import LocalPane, PushError, find_server, push, spawn_detached
-from localpane.store import HistoryStore, read_server_state, server_state_path, sweep_stale_servers, write_json_atomic
+from localpane import (
+    LocalPane,
+    PushError,
+    find_server,
+    pane_id_for_key,
+    pane_path,
+    push,
+    spawn_detached,
+    start_detached,
+)
+from localpane.store import HistoryStore, read_server_state, server_state_path, write_json_atomic
 
 
 class LocalPaneTestCase(unittest.TestCase):
@@ -61,169 +75,205 @@ class LocalPaneTestCase(unittest.TestCase):
         except OSError:
             pass
 
+    def _start_thread_server(self, pane: LocalPane) -> tuple[int, str]:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.listen(128)
+        server = uvicorn.Server(
+            uvicorn.Config(pane.build_app(), host="127.0.0.1", port=port, log_level="warning", access_log=False)
+        )
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+
+        def stop() -> None:
+            server.should_exit = True
+            thread.join(timeout=3)
+            sock.close()
+
+        self.addCleanup(stop)
+        deadline = time.monotonic() + 3.0
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(server.started)
+        return port, f"http://127.0.0.1:{port}/"
+
+    def _cli(
+        self,
+        *args: str,
+        env: dict[str, str],
+        stdin: str | None = None,
+        check: bool = True,
+        timeout: float = 10.0,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "localpane.cli", *args],
+            input=stdin,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=check,
+            timeout=timeout,
+        )
+
+    def _open_sse(self, url: str) -> tuple[threading.Event, threading.Event, list[dict[str, str]]]:
+        connected = threading.Event()
+        got = threading.Event()
+        events: list[dict[str, str]] = []
+
+        def reader() -> None:
+            cur_event = ""
+            try:
+                with urlopen(url, timeout=5) as resp:
+                    for raw in resp:
+                        ln = raw.decode("utf-8").rstrip("\r\n")
+                        if ln == ": connected":
+                            connected.set()
+                        elif ln.startswith("event: "):
+                            cur_event = ln[7:]
+                        elif ln.startswith("data: "):
+                            events.append({"event": cur_event, "data": ln[6:]})
+                            got.set()
+            except OSError:
+                return
+
+        threading.Thread(target=reader, daemon=True).start()
+        return connected, got, events
+
     def test_push_import_stays_stdlib_only(self) -> None:
         code = (
             "import sys; "
-            "from localpane import push, find_server, spawn_detached, PushError, PushResult, ServerInfo, cache_root; "
+            "from localpane import ("
+            "  push, find_server, spawn_detached, start_detached, PushError, PushResult, "
+            "  ServerInfo, PaneInstance, cache_root, pane_id_for_key, pane_path"
+            "); "
             "bad = [m for m in ('starlette', 'uvicorn', 'sse_starlette') if m in sys.modules]; "
             "assert not bad, f'unexpected heavy imports: {bad}'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, text=True, capture_output=True)
 
-    def test_routes_exact_origin_cache_and_reuse_across_lifespans(self) -> None:
-        pane = LocalPane(
-            "build-monitor",
-            key="proj-a",
-            static_dir=self.static_dir,
-            cache_dir=self.cache_dir,
-            idle_timeout=0,
-        )
+    def test_routes_mount_security_and_cache(self) -> None:
+        pane = LocalPane("build-monitor", static_dir=self.static_dir, cache_dir=self.cache_dir, idle_timeout=0)
+        inst = pane.register("proj-a", meta={"tag": "v1"})
+        pp = pane_path(inst.pane_id)
 
         @pane.get("/api/ping")
-        async def ping():
-            return {"ok": True}
+        async def ping(request: Request) -> JSONResponse:
+            return JSONResponse({"ok": True, "pane_id": request.state.instance.pane_id, "meta": request.state.instance.meta})
 
         @pane.get("/api/echo")
-        def echo(request: Request):
+        def echo(request: Request) -> PlainTextResponse:
             q = request.query_params.get("q", "")
             if not q:
                 raise HTTPException(400, "Missing q")
             return PlainTextResponse(f"echo:{q}")
 
         @pane.post("/api/items")
-        async def items(request: Request):
-            return [await request.json()]
+        async def items(request: Request) -> JSONResponse:
+            return JSONResponse([await request.json()])
 
         with TestClient(pane, base_url="http://127.0.0.1") as client:
-            self.assertEqual(client.get("/api/ping").json(), {"ok": True})
-            self.assertEqual(client.get("/api/echo?q=hi").text, "echo:hi")
-            err = client.get("/api/echo")
+            for missing in ("/", "/index.html", "/p/unknown/", "/p/unknown/api/state", "/p/unknown/api/ping"):
+                self.assertEqual(client.get(missing).status_code, 404)
+
+            health = client.get("/api/health")
+            self.assertEqual((health.status_code, health.json()), (200, {"app": "build-monitor"}))
+            self.assertEqual(health.headers.get("Cache-Control"), "no-store")
+
+            redir = client.get(f"/p/{inst.pane_id}", follow_redirects=False)
+            self.assertEqual(redir.status_code, 307)
+            self.assertTrue(redir.headers["location"].endswith(pp))
+            self.assertIn("Build Monitor", client.get(pp).text)
+
+            self.assertEqual(client.get(f"{pp}api/ping").json(), {"ok": True, "pane_id": inst.pane_id, "meta": {"tag": "v1"}})
+            self.assertEqual(client.get(f"{pp}api/echo?q=hi").text, "echo:hi")
+            err = client.get(f"{pp}api/echo")
             self.assertEqual((err.status_code, err.json()), (400, {"detail": "Missing q"}))
-            self.assertEqual(client.post("/api/items", json={"n": 1}).json(), [{"n": 1}])
+            self.assertEqual(client.post(f"{pp}api/items", json={"n": 1}).json(), [{"n": 1}])
 
-            # Static HTML and vendor assets let StaticFiles handle caching; /api/* and /events are no-store.
-            self.assertEqual(client.get("/api/state").headers.get("Cache-Control"), "no-store")
-            self.assertNotEqual(client.get("/vendor/lib.js").headers.get("Cache-Control"), "no-store")
+            self.assertEqual(client.get(f"{pp}api/state").headers.get("Cache-Control"), "no-store")
+            self.assertNotEqual(client.get(f"{pp}vendor/lib.js").headers.get("Cache-Control"), "no-store")
 
-            # Exact same-origin checks cover custom mutating routes, cross-port localhost, and prefix spoofs.
             for bad_origin in ("https://evil.example", "http://localhost:9999", "http://localhost:.evil.com"):
-                self.assertEqual(
-                    client.post("/api/state", json={"passed": 1}, headers={"Origin": bad_origin}).status_code,
-                    403,
-                )
-                self.assertEqual(
-                    client.post("/api/items", json={"n": 1}, headers={"Origin": bad_origin}).status_code,
-                    403,
-                )
-            # Same-origin browser request passes; non-JSON Content-Type is rejected.
-            self.assertEqual(
-                client.post("/api/state", json={"passed": 7}, headers={"Origin": "http://127.0.0.1"}).status_code,
-                200,
-            )
-            self.assertEqual(
-                client.post(
-                    "/api/state",
-                    content='{"passed": 9}',
-                    headers={"Content-Type": "text/plain"},
-                ).status_code,
-                415,
-            )
-            self.assertEqual(client.post("/api/state", json={"passed": 10}).status_code, 200)
-            self.assertEqual(client.get("/api/state", headers={"Host": "evil.example"}).status_code, 400)
-            self.assertEqual(client.get("/api/state").json()["state"], {"passed": 10})
+                self.assertEqual(client.post(f"{pp}api/state", json={"passed": 1}, headers={"Origin": bad_origin}).status_code, 403)
+                self.assertEqual(client.post(f"{pp}api/items", json={"n": 1}, headers={"Origin": bad_origin}).status_code, 403)
+            self.assertEqual(client.post(f"{pp}api/state", json={"passed": 7}, headers={"Origin": "http://127.0.0.1"}).status_code, 200)
+            self.assertEqual(client.post(f"{pp}api/state", content='{"passed": 9}', headers={"Content-Type": "text/plain"}).status_code, 415)
+            self.assertEqual(client.get(f"{pp}api/state", headers={"Host": "evil.example"}).status_code, 400)
+            self.assertEqual(client.get(f"{pp}api/state").json()["state"], {"passed": 7})
 
-        # Second lifespan on the same LocalPane works cleanly with fresh event-loop primitives.
-        with TestClient(pane, base_url="http://127.0.0.1") as client2:
-            self.assertEqual(client2.post("/api/state", json={"passed": 11}).status_code, 200)
-            self.assertEqual(client2.get("/api/state").json()["state"], {"passed": 11})
-
-        # Lifespan-less ASGI usage (e.g. mounted sub-app or bare TestClient) works without AttributeError.
-        bare = TestClient(pane, base_url="http://127.0.0.1")
-        self.assertEqual(bare.post("/api/state", json={"passed": 12}).status_code, 200)
-        self.assertEqual(bare.get("/api/state").json()["state"], {"passed": 12})
-
-    def test_store_sharing_same_tick_ids_migrate_and_stale_recovery(self) -> None:
-        pane_a = LocalPane(
+    def test_history_sharing_migrate_and_stale_recovery(self) -> None:
+        pane = LocalPane(
             "log-viewer",
-            key="checkout-a",
-            store_key="shared-bucket",
             history_limit=2,
             dedup_key=lambda d: d["name"].lower(),
             item_title=lambda d: d["name"],
             cache_dir=self.cache_dir,
             idle_timeout=0,
         )
-        pane_b = LocalPane(
-            "log-viewer",
-            key="checkout-b",
-            store_key="shared-bucket",
-            history_limit=2,
-            dedup_key=lambda d: d["name"].lower(),
-            item_title=lambda d: d["name"],
-            cache_dir=self.cache_dir,
-            idle_timeout=0,
-        )
-        with TestClient(pane_a, base_url="http://127.0.0.1") as ca, TestClient(pane_b, base_url="http://127.0.0.1") as cb:
-            id1 = ca.post("/api/state", json={"name": "Build", "v": 1}).json()["active_id"]
-            ca.post("/api/state", json={"name": "Test", "v": 1})
-            id2 = ca.post("/api/state", json={"name": "Build", "v": 2}).json()["active_id"]
+        inst_a = pane.register("checkout-a", store_key="shared-bucket")
+        inst_b = pane.register("checkout-b", store_key="shared-bucket")
+        self.assertNotEqual(inst_a.pane_id, inst_b.pane_id)
+
+        with TestClient(pane, base_url="http://127.0.0.1") as client:
+            pa, pb = pane_path(inst_a.pane_id), pane_path(inst_b.pane_id)
+            id1 = client.post(f"{pa}api/state", json={"name": "Build", "v": 1}).json()["active_id"]
+            client.post(f"{pa}api/state", json={"name": "Test", "v": 1})
+            id2 = client.post(f"{pa}api/state", json={"name": "Build", "v": 2}).json()["active_id"]
             self.assertEqual(id2, id1)
-            ca.post("/api/state", json={"name": "Lint", "v": 1})
-            state_b = cb.get("/api/state").json()
-            self.assertEqual([h["title"] for h in state_b["history"]], ["Lint", "Build"])
+            client.post(f"{pa}api/state", json={"name": "Lint", "v": 1})
+            self.assertEqual([h["title"] for h in client.get(f"{pb}api/state").json()["history"]], ["Lint", "Build"])
 
-        # Pure read / no-op migrate on a missing DB must not create the file.
+        # Pure reads / no-op migrate on a missing DB must not create the file.
         hs = HistoryStore(self.tmp / "same-tick.db", limit=5)
+        self.assertIsNone(hs.get_instance("missing"))
         self.assertEqual(hs.read("old-key"), (None, "", []))
         self.assertEqual(hs.migrate("old-key", "new-key"), 0)
         self.assertFalse((self.tmp / "same-tick.db").exists())
 
-        # Same-tick clock values must not collide when dedup_key is omitted.
+        # Same-tick records must not collide, and migrate() moves both items and instances.
+        inst_old = hs.register_instance("migrated-pane", store_key="old-key")
         with mock.patch("localpane.store.time.time_ns", return_value=123456789):
             hs.record("old-key", {"title": "First"})
             hs.record("old-key", {"title": "Second"})
-        _, _, meta = hs.read("old-key")
-        self.assertEqual(len(meta), 2)
+        self.assertEqual(len(hs.read("old-key")[2]), 2)
         self.assertEqual(hs.migrate("old-key", "new-key"), 2)
-        _, _, old_meta = hs.read("old-key")
-        _, _, new_meta = hs.read("new-key")
-        self.assertEqual((len(old_meta), len(new_meta)), (0, 2))
+        self.assertEqual((len(hs.read("old-key")[2]), len(hs.read("new-key")[2])), (0, 2))
+        migrated_inst = hs.get_instance(inst_old.pane_id)
+        assert migrated_inst is not None
+        self.assertEqual(migrated_inst.store_key, "new-key")
 
-        # Corrupt non-dict and bool port server state files return None without deleting disk evidence.
-        bad_sf = server_state_path(self.cache_dir, "bad-key")
-        bad_sf.parent.mkdir(parents=True, exist_ok=True)
+        # Corrupt server.json entries return None without deleting evidence.
+        bad_sf = server_state_path(self.cache_dir)
         bad_sf.write_text("[]\n", encoding="utf-8")
         self.assertIsNone(read_server_state(bad_sf))
-        self.assertTrue(bad_sf.exists())
-        write_json_atomic(bad_sf, {"port": True, "url": "http://127.0.0.1:1/", "key": "bad-key"})
+        write_json_atomic(bad_sf, {"port": True, "app": "log-viewer"})
         self.assertIsNone(read_server_state(bad_sf))
         self.assertTrue(bad_sf.exists())
 
-        # Stale server.json recovery in push().
-        sf = server_state_path(self.cache_dir, "dead-key")
-        write_json_atomic(sf, {"port": 1, "url": "http://127.0.0.1:1/", "key": "dead-key"})
+        # Dead-port server.json is cleaned up and push() saves offline.
+        write_json_atomic(bad_sf, {"port": 1, "app": "log-viewer"})
         res = push("log-viewer", {"name": "Recovered"}, key="dead-key", cache_dir=self.cache_dir)
-        self.assertEqual((res.status, res.running), ("saved", False))
-        self.assertFalse(sf.exists())
+        self.assertEqual((res.status, res.running, res.path), ("saved", False, pane_path(pane_id_for_key("dead-key"))))
+        self.assertFalse(bad_sf.exists())
 
-    def test_push_timeout_fails_fast_and_spawn_cleans_up_bad_stdout(self) -> None:
-        sf = server_state_path(self.cache_dir, "slow-key")
-        write_json_atomic(sf, {"port": 12345, "url": "http://127.0.0.1:12345/", "key": "slow-key"})
-        fake_server = mock.Mock(port=12345, url="http://127.0.0.1:12345/", key="slow-key", pid=None)
+    def test_push_timeout_and_spawn_cleanup(self) -> None:
+        sf = server_state_path(self.cache_dir)
+        write_json_atomic(sf, {"port": 12345, "app": "log-viewer"})
+        fake_server = mock.Mock(port=12345, app="log-viewer", pid=None)
         with (
             mock.patch("localpane.client.find_server", return_value=fake_server),
             mock.patch("localpane.client._loopback_json", side_effect=TimeoutError("timed out")),
         ):
             with self.assertRaises(PushError):
                 push("log-viewer", {"title": "Too Slow"}, key="slow-key", cache_dir=self.cache_dir)
-        self.assertFalse((self.cache_dir / "state.db").exists())
+        self.assertEqual(HistoryStore(self.cache_dir / "state.db").read("slow-key"), (None, "", []))
 
         pid_file = self.tmp / "bad-child.pid"
         bad_script = (
-            "import os, pathlib, sys, time; "
+            "import os, pathlib, time; "
             f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8'); "
-            "print('not-json-warning', flush=True); "
-            "time.sleep(30)"
+            "print('not-json-warning', flush=True); time.sleep(30)"
         )
         with self.assertRaises(RuntimeError):
             spawn_detached([sys.executable, "-c", bad_script], timeout=5.0)
@@ -232,215 +282,76 @@ class LocalPaneTestCase(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(child_pid, 0)
 
-    def test_recycled_port_does_not_corrupt_other_server_and_ignores_proxy(self) -> None:
-        env = {**os.environ, "XDG_CACHE_HOME": str(self.tmp / "xdg-sec")}
-        proc_b = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "localpane.cli",
-                "serve",
-                "build-monitor",
-                "--key",
-                "repo-B",
-                "--static",
-                str(self.static_dir),
-            ],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(lambda: self._stop_proc(proc_b))
-        assert proc_b.stdout is not None
-        info_b = json.loads(proc_b.stdout.readline().strip())
-        port_b = info_b["port"]
+    def test_recycled_port_isolation_and_proxy_immunity(self) -> None:
+        cache_a = self.tmp / "app-a"
+        cache_b = self.tmp / "app-b"
+        pane_b = LocalPane("app-b", static_dir=self.static_dir, cache_dir=cache_b, idle_timeout=0)
+        inst_b = pane_b.register("repo-B")
+        port_b, base_b = self._start_thread_server(pane_b)
+        write_json_atomic(server_state_path(cache_b), {"port": port_b, "app": "app-b"})
+        path_b = pane_path(inst_b.pane_id)
 
-        # Simulate stale server file for repo-A pointing at repo-B's recycled port.
-        cache_dir = Path(env["XDG_CACHE_HOME"]) / "build-monitor"
-        sf_a = server_state_path(cache_dir, "repo-A")
-        write_json_atomic(sf_a, {"port": port_b, "url": f"http://127.0.0.1:{port_b}/", "key": "repo-A"})
-        res_a = push("build-monitor", {"title": "From A"}, key="repo-A", cache_dir=cache_dir)
+        sf_a = server_state_path(cache_a)
+        write_json_atomic(sf_a, {"port": port_b, "app": "app-a"})
+        res_a = push("app-a", {"title": "From A"}, key="repo-A", cache_dir=cache_a)
         self.assertEqual((res_a.status, res_a.running), ("saved", False))
         self.assertFalse(sf_a.exists())
-
-        with urlopen(f"http://127.0.0.1:{port_b}/api/state", timeout=3) as resp:
+        with urlopen(f"{base_b}{path_b.lstrip('/')}api/state", timeout=3) as resp:
             self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"], {})
 
-        # HTTP_PROXY must not break loopback find_server() or push().
-        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1", "no_proxy": "", "NO_PROXY": ""}):
-            found = find_server("build-monitor", key="repo-B", cache_dir=cache_dir)
-            self.assertIsNotNone(found)
-            pushed = push("build-monitor", {"title": "Direct"}, key="repo-B", cache_dir=cache_dir)
-            self.assertEqual((pushed.status, pushed.running, pushed.port), ("pushed", True, port_b))
-        self._stop_proc(proc_b)
+        with mock.patch.dict(
+            os.environ,
+            {"http_proxy": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1", "no_proxy": "", "NO_PROXY": ""},
+        ):
+            self.assertIsNotNone(find_server("app-b", cache_dir=cache_b))
+            pushed = push("app-b", {"title": "Direct"}, key="repo-B", cache_dir=cache_b)
+            self.assertEqual((pushed.status, pushed.running, pushed.port, pushed.path), ("pushed", True, port_b, path_b))
 
-    def test_cli_daemon_reuse_push_sse_and_idle_exit(self) -> None:
+    def test_cli_daemon_push_idle_and_bare_hub(self) -> None:
         xdg = self.tmp / "xdg-daemon"
         env = {**os.environ, "XDG_CACHE_HOME": str(xdg)}
+        app_cache = xdg / "build-monitor"
+
         started = json.loads(
-            subprocess.check_output(
-                [
-                    sys.executable,
-                    "-m",
-                    "localpane.cli",
-                    "serve",
-                    "build-monitor",
-                    "--key",
-                    "proj-cli",
-                    "--static",
-                    str(self.static_dir),
-                "--daemon",
-                ],
-                env=env,
-                text=True,
-                timeout=10,
-            ).strip()
+            self._cli("serve", "build-monitor", "--key", "proj-cli", "--static", str(self.static_dir), "--daemon", env=env).stdout
         )
-        port, base_url = started["port"], started["url"]
-        sf = server_state_path(xdg / "build-monitor", "proj-cli")
-        info = read_server_state(sf)
+        port, url, ppath = started["port"], started["url"], started["path"]
+        info = read_server_state(server_state_path(app_cache))
         assert info is not None
         self.addCleanup(lambda: self._kill_pid(info.pid))
-        self.assertEqual(started["reused"], False)
+        self.assertFalse(started["reused"])
 
-        # Second --daemon call reuses the running instance.
         reuse = json.loads(
-            subprocess.check_output(
-                [
-                    sys.executable,
-                    "-m",
-                    "localpane.cli",
-                    "serve",
-                    "build-monitor",
-                    "--key",
-                    "proj-cli",
-                    "--static",
-                    str(self.static_dir),
-                    "--daemon",
-                ],
-                env=env,
-                text=True,
-            ).strip()
+            self._cli("serve", "build-monitor", "--key", "proj-cli", "--static", str(self.static_dir), "--daemon", env=env).stdout
         )
-        self.assertEqual((reuse["port"], reuse["reused"]), (port, True))
+        self.assertEqual((reuse["port"], reuse["path"], reuse["reused"]), (port, ppath, True))
 
-        # Subscribe to SSE and push live via CLI.
-        connected = threading.Event()
-        got = threading.Event()
-        received: dict[str, str] = {}
-
-        def reader() -> None:
-            try:
-                with urlopen(f"{base_url}events", timeout=5) as resp:
-                    for raw in resp:
-                        ln = raw.decode("utf-8").rstrip("\r\n")
-                        if ln == ": connected":
-                            connected.set()
-                        elif ln.startswith("event: "):
-                            received["event"] = ln[7:]
-                        elif ln.startswith("data: "):
-                            received["data"] = ln[6:]
-                            got.set()
-            except OSError:
-                return
-
-        threading.Thread(target=reader, daemon=True).start()
+        connected, got, events = self._open_sse(f"{url}events")
         self.assertTrue(connected.wait(timeout=3))
-
-        pane = LocalPane("build-monitor", key="proj-cli", cache_dir=xdg / "build-monitor")
-        pushed = pane.push({"passed": 99, "failed": 0})
-        self.assertEqual((pushed.status, pushed.running, pushed.port), ("pushed", True, port))
+        pushed = push("build-monitor", {"passed": 99}, key="proj-cli", cache_dir=app_cache)
+        self.assertEqual((pushed.status, pushed.running, pushed.port, pushed.path), ("pushed", True, port, ppath))
         self.assertTrue(got.wait(timeout=3))
-        self.assertEqual(received["event"], "state")
-        self.assertEqual(json.loads(received["data"])["state"], {"passed": 99, "failed": 0})
+        self.assertEqual((events[0]["event"], json.loads(events[0]["data"])["state"]), ("state", {"passed": 99}))
 
-        # Offline CLI push saves without starting a server; --static auto-starts and reuses.
-        offline = json.loads(
-            subprocess.run(
-                [sys.executable, "-m", "localpane.cli", "push", "build-monitor", "--key", "cli-offline"],
-                input=json.dumps({"step": "offline"}),
-                env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
-        )
-        self.assertEqual(offline, {"status": "saved", "running": False})
-        self.assertFalse(server_state_path(xdg / "build-monitor", "cli-offline").exists())
+        offline = json.loads(self._cli("push", "offline-app", "--key", "cli-offline", env=env, stdin='{"step":"offline"}').stdout)
+        self.assertEqual(offline, {"status": "saved", "running": False, "path": pane_path(pane_id_for_key("cli-offline"))})
+        self.assertFalse(server_state_path(xdg / "offline-app").exists())
 
         auto1 = json.loads(
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "localpane.cli",
-                    "push",
-                    "build-monitor",
-                    "--key",
-                    "cli-auto",
-                    "--static",
-                    str(self.static_dir),
-                ],
-                input=json.dumps({"step": 1}),
-                env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
+            self._cli("push", "auto-app", "--key", "cli-auto", "--static", str(self.static_dir), env=env, stdin='{"step":1}').stdout
         )
-        auto_info = read_server_state(server_state_path(xdg / "build-monitor", "cli-auto"))
+        auto_info = read_server_state(server_state_path(xdg / "auto-app"))
         assert auto_info is not None
         self.addCleanup(lambda: self._kill_pid(auto_info.pid))
-        self.assertEqual((auto1["status"], auto1["running"], auto1["reused"]), ("pushed", True, False))
-        with urlopen(f"{auto1['url']}api/state", timeout=3) as resp:
-            self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"], {"step": 1})
-
         auto2 = json.loads(
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "localpane.cli",
-                    "push",
-                    "build-monitor",
-                    "--key",
-                    "cli-auto",
-                    "--static",
-                    str(self.static_dir),
-                ],
-                input=json.dumps({"step": 2}),
-                env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
+            self._cli("push", "auto-app", "--key", "cli-auto", "--static", str(self.static_dir), env=env, stdin='{"step":2}').stdout
         )
-        self.assertEqual(
-            (auto2["status"], auto2["running"], auto2["reused"], auto2["port"]),
-            ("pushed", True, True, auto1["port"]),
-        )
+        self.assertEqual((auto1["reused"], auto2["reused"], auto2["port"], auto2["path"]), (False, True, auto1["port"], auto1["path"]))
         with urlopen(f"{auto2['url']}api/state", timeout=3) as resp:
             self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"], {"step": 2})
 
-        # Idle auto-exit after SSE disconnect on a fresh foreground server.
         proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "localpane.cli",
-                "serve",
-                "build-monitor",
-                "--key",
-                "idle-proj",
-                "--static",
-                str(self.static_dir),
-                "--idle-timeout",
-                "0.4",
-            ],
+            [sys.executable, "-m", "localpane.cli", "serve", "idle-app", "--key", "idle-proj", "--static", str(self.static_dir), "--idle-timeout", "0.4"],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -453,127 +364,75 @@ class LocalPaneTestCase(unittest.TestCase):
             self.assertEqual(resp.readline().decode("utf-8").strip(), ": connected")
         self.assertEqual(proc.wait(timeout=3), 0)
 
-    def test_stale_server_sweep_preserves_live_locks_and_history(self) -> None:
-        hs = HistoryStore(self.cache_dir / "state.db", limit=5)
-        hs.record("proj-saved", {"title": "Saved Lesson"})
+        self.assertEqual(self._cli("serve", "build-monitor", "--daemon", env=env, check=False).returncode, 2)
+        self.assertEqual(self._cli("serve", "build-monitor", "--store-key", "foo", env=env, check=False).returncode, 2)
 
-        dead_proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        dead_pid = dead_proc.pid
-        dead_proc.wait(timeout=5)
-
-        dead_sf = server_state_path(self.cache_dir, "dead-key")
-        corrupt_sf = server_state_path(self.cache_dir, "corrupt-key")
-        live_sf = server_state_path(self.cache_dir, "live-key")
-        no_pid_sf = server_state_path(self.cache_dir, "no-pid-key")
-        excluded_sf = server_state_path(self.cache_dir, "excluded-key")
-        lock_file = self.cache_dir / "servers" / "keep.lock"
-
-        write_json_atomic(dead_sf, {"port": 1, "url": "http://127.0.0.1:1/", "key": "dead-key", "pid": dead_pid})
-        corrupt_sf.parent.mkdir(parents=True, exist_ok=True)
-        corrupt_sf.write_text("{bad\n", encoding="utf-8")
-        write_json_atomic(live_sf, {"port": 2, "url": "http://127.0.0.1:2/", "key": "live-key", "pid": os.getpid()})
-        write_json_atomic(no_pid_sf, {"port": 3, "url": "http://127.0.0.1:3/", "key": "no-pid-key"})
-        write_json_atomic(
-            excluded_sf,
-            {"port": 4, "url": "http://127.0.0.1:4/", "key": "excluded-key", "pid": dead_pid},
+        bare = subprocess.Popen(
+            [sys.executable, "-m", "localpane.cli", "serve", "bare-hub-app", "--static", str(self.static_dir)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
-        lock_file.write_bytes(b"")
+        self.addCleanup(lambda: self._stop_proc(bare))
+        assert bare.stdout is not None
+        bare_info = json.loads(bare.stdout.readline().strip())
+        self.assertEqual(("port" in bare_info, bare_info["reused"], "url" in bare_info), (True, False, False))
+        self._stop_proc(bare)
 
-        if os.name == "nt":
-            with mock.patch("localpane.store.pid_alive", side_effect=lambda pid: pid != dead_pid):
-                removed = sweep_stale_servers(self.cache_dir, exclude=excluded_sf)
-        else:
-            removed = sweep_stale_servers(self.cache_dir, exclude=excluded_sf)
+    def test_scoped_sse_live_migration_and_port_mismatch(self) -> None:
+        pane = LocalPane("scoped-app", cache_dir=self.cache_dir, idle_timeout=0)
+        port, base_url = self._start_thread_server(pane)
+        write_json_atomic(server_state_path(self.cache_dir), {"port": port, "app": "scoped-app"})
 
-        self.assertEqual(removed, 1)
-        self.assertFalse(dead_sf.exists())
-        self.assertTrue(corrupt_sf.exists())
-        self.assertTrue(live_sf.exists())
-        self.assertTrue(no_pid_sf.exists())
-        self.assertTrue(excluded_sf.exists())
-        self.assertTrue(lock_file.exists())
-        payload, _, _ = hs.read("proj-saved")
-        self.assertEqual(payload, {"title": "Saved Lesson"})
+        inst_a = pane.register("pane-a", store_key="store-a")
+        inst_b = pane.register("pane-b", store_key="store-b")
+        pa, pb = pane_path(inst_a.pane_id), pane_path(inst_b.pane_id)
 
-        # find_server() drops a dead-PID pointer without opening a loopback socket.
-        if os.name != "nt":
-            dead_find_sf = server_state_path(self.cache_dir, "dead-find")
-            write_json_atomic(
-                dead_find_sf,
-                {"port": 6, "url": "http://127.0.0.1:6/", "key": "dead-find", "pid": dead_pid},
-            )
-            with mock.patch("localpane.client._loopback_json", side_effect=AssertionError("should not connect")):
-                self.assertIsNone(find_server("build-monitor", key="dead-find", cache_dir=self.cache_dir))
-            self.assertFalse(dead_find_sf.exists())
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"{base_url}p/missing/events", timeout=3)
+        self.assertEqual(ctx.exception.code, 404)
 
-        # End-to-end resume & sibling preservation on daemon startup.
-        xdg = self.tmp / "xdg-sweep"
-        env = {**os.environ, "XDG_CACHE_HOME": str(xdg)}
-        app_cache = xdg / "build-monitor"
+        conn_a, got_a, events_a = self._open_sse(f"{base_url}{pa.lstrip('/')}events")
+        conn_b, got_b, events_b = self._open_sse(f"{base_url}{pb.lstrip('/')}events")
+        self.assertTrue(conn_a.wait(timeout=3) and conn_b.wait(timeout=3))
 
-        live_started = json.loads(
-            subprocess.check_output(
-                [
-                    sys.executable,
-                    "-m",
-                    "localpane.cli",
-                    "serve",
-                    "build-monitor",
-                    "--key",
-                    "proj-live",
-                    "--static",
-                    str(self.static_dir),
-                    "--daemon",
-                ],
-                env=env,
-                text=True,
-                timeout=10,
-            ).strip()
+        res_b = push("scoped-app", {"title": "B1"}, key="pane-b", store_key="store-b", cache_dir=self.cache_dir)
+        self.assertEqual((res_b.status, res_b.port, res_b.path), ("pushed", port, pb))
+        self.assertTrue(got_b.wait(timeout=3))
+        self.assertFalse(got_a.wait(timeout=0.25))
+        self.assertEqual(json.loads(events_b[0]["data"])["state"], {"title": "B1"})
+
+        res_a = push("scoped-app", {"title": "Migrated"}, key="pane-a", store_key="store-a-migrated", cache_dir=self.cache_dir)
+        self.assertEqual((res_a.status, res_a.port, res_a.path), ("pushed", port, pa))
+        self.assertTrue(got_a.wait(timeout=3))
+        msg_a = json.loads(events_a[0]["data"])
+        self.assertEqual((msg_a["state"], msg_a["store_key"]), ({"title": "Migrated"}, "store-a-migrated"))
+
+        other_port = port + 1 if port < 65535 else port - 1
+        with self.assertRaises(RuntimeError):
+            pane.run(port=other_port, emit_json=False)
+        with self.assertRaises(RuntimeError):
+            start_detached("scoped-app", [sys.executable, "-c", "pass"], port=other_port, cache_dir=self.cache_dir)
+        with self.assertRaises(RuntimeError):
+            push("scoped-app", {"title": "X"}, key="pane-a", port=other_port, cache_dir=self.cache_dir)
+
+        mig_cache = self.tmp / "mig-cache"
+        HistoryStore(mig_cache / "state.db", limit=5).record("old-s", {"title": "Pre"})
+        mig_info = start_detached(
+            "mig-app",
+            [sys.executable, "-m", "localpane.cli", "serve", "mig-app", "--port", "0", "--cache-dir", str(mig_cache)],
+            key="mig-k",
+            store_key="new-s",
+            migrate_from="old-s",
+            history_limit=5,
+            cache_dir=mig_cache,
         )
-        live_server_file = server_state_path(app_cache, "proj-live")
-        live_info = read_server_state(live_server_file)
-        assert live_info is not None
-        self.addCleanup(lambda: self._kill_pid(live_info.pid))
-
-        resume_store = HistoryStore(app_cache / "state.db", limit=5)
-        resume_store.record("proj-resume", {"title": "Cached Before Restart"})
-        crashed_sf = server_state_path(app_cache, "proj-crashed")
-        write_json_atomic(
-            crashed_sf,
-            {"port": 5, "url": "http://127.0.0.1:5/", "key": "proj-crashed", "pid": dead_pid},
-        )
-
-        resume_started = json.loads(
-            subprocess.check_output(
-                [
-                    sys.executable,
-                    "-m",
-                    "localpane.cli",
-                    "serve",
-                    "build-monitor",
-                    "--key",
-                    "proj-resume",
-                    "--static",
-                    str(self.static_dir),
-                    "--daemon",
-                ],
-                env=env,
-                text=True,
-                timeout=10,
-            ).strip()
-        )
-        resume_server_file = server_state_path(app_cache, "proj-resume")
-        resume_info = read_server_state(resume_server_file)
-        assert resume_info is not None
-        self.addCleanup(lambda: self._kill_pid(resume_info.pid))
-
-        if os.name != "nt":
-            self.assertFalse(crashed_sf.exists())
-        self.assertTrue(live_server_file.exists())
-        with urlopen(f"{live_started['url']}api/state", timeout=3) as resp:
-            self.assertEqual(resp.status, 200)
-        with urlopen(f"{resume_started['url']}api/state", timeout=3) as resp:
-            self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"], {"title": "Cached Before Restart"})
+        mig_srv = read_server_state(server_state_path(mig_cache))
+        assert mig_srv is not None
+        self.addCleanup(lambda: self._kill_pid(mig_srv.pid))
+        with urlopen(f"{mig_info['url']}api/state", timeout=3) as resp:
+            self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"], {"title": "Pre"})
 
 
 if __name__ == "__main__":

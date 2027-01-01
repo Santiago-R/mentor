@@ -8,10 +8,12 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -20,8 +22,8 @@ from unittest import mock
 from urllib.parse import quote
 from urllib.request import urlopen
 
+from localpane import pane_id_for_key, pane_path
 from localpane.store import read_server_state, server_state_path
-from repopin import identify
 from starlette.testclient import TestClient
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -42,14 +44,13 @@ WORKSPACE_MOD = load_workspace_module()
 
 
 def git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
+    return subprocess.run(
         ["git", "-C", str(repo), *args],
         text=True,
         encoding="utf-8",
         capture_output=True,
         check=True,
-    )
-    return res.stdout.strip()
+    ).stdout.strip()
 
 
 class MentorWorkspaceTestCase(unittest.TestCase):
@@ -59,7 +60,7 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.cache_dir = self.tmp / "cache"
 
-        env_patcher = mock.patch.dict(os.environ, {"MENTOR_CACHE_DIR": str(self.cache_dir)})
+        env_patcher = mock.patch.dict(os.environ, {"LESSON_CACHE_DIR": str(self.cache_dir)})
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
 
@@ -82,26 +83,57 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         }
 
     def _pane_and_client(self, repo: Path):
-        pane, _ident = WORKSPACE_MOD.build_pane(repo.resolve(), idle_timeout=0)
-        return pane, TestClient(pane, base_url="http://127.0.0.1")
+        checkout_root, store_key, migrate_from = WORKSPACE_MOD.resolve_checkout(repo.resolve())
+        pane = WORKSPACE_MOD.build_pane(idle_timeout=0, cache_dir=str(self.cache_dir))
+        inst = pane.register(
+            str(checkout_root),
+            store_key=store_key,
+            meta={"repo_root": str(checkout_root)},
+            migrate_from=migrate_from,
+        )
+        return pane, TestClient(pane, base_url="http://127.0.0.1"), pane_path(inst.pane_id)
 
-    def _stop_server(self, proc: subprocess.Popen[str]) -> None:
-        if proc.poll() is None:
-            proc.terminate()
+    def _run_ws(
+        self,
+        *args: str,
+        env: dict[str, str],
+        stdin: str | None = None,
+        check: bool = True,
+        timeout: float = 10.0,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(WORKSPACE_PY), *args],
+            input=stdin,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=check,
+            timeout=timeout,
+        )
+
+    def _open_sse(self, url: str) -> tuple[threading.Event, threading.Event, list[dict[str, str]]]:
+        connected = threading.Event()
+        got = threading.Event()
+        events: list[dict[str, str]] = []
+
+        def reader() -> None:
+            cur_event = ""
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=3)
-                if proc.stdout:
-                    proc.stdout.close()
-                if proc.stderr:
-                    proc.stderr.close()
-                self.fail("Server did not exit cleanly within 2s after SIGTERM")
-        if proc.stdout:
-            proc.stdout.close()
-        if proc.stderr:
-            proc.stderr.close()
+                with urlopen(url, timeout=5) as resp:
+                    for raw in resp:
+                        ln = raw.decode("utf-8").rstrip("\r\n")
+                        if ln == ": connected":
+                            connected.set()
+                        elif ln.startswith("event: "):
+                            cur_event = ln[7:]
+                        elif ln.startswith("data: "):
+                            events.append({"event": cur_event, "data": ln[6:]})
+                            got.set()
+            except OSError:
+                return
+
+        threading.Thread(target=reader, daemon=True).start()
+        return connected, got, events
 
     def _kill_pid(self, pid: int | None) -> None:
         if pid is None or pid <= 0:
@@ -111,54 +143,51 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         except OSError:
             pass
 
-    def test_assets_unicode_file_null_byte_and_sandbox_guards(self) -> None:
+    def test_file_sandbox_and_assets(self) -> None:
         (self.repo / "src" / "日本語.py").write_text("# unicode\nprint('ok')\n", encoding="utf-8")
         (self.repo / "src" / "bin.dat").write_bytes(b"hello\x00world")
         (self.repo / "src" / "big.txt").write_bytes(b"a" * (512 * 1024 + 1))
 
-        pane, client_ctx = self._pane_and_client(self.repo)
+        _pane, client_ctx, pp = self._pane_and_client(self.repo)
         with client_ctx as client:
-            self.assertEqual(client.post("/api/state", json=self.initial_lesson).status_code, 200)
-            html = client.get("/").text
-            self.assertIn("/vendor/diff2html-ui.min.js", html)
+            for missing in ("/", "/index.html", "/p/unknown/", "/p/unknown/api/file?path=README.md"):
+                self.assertEqual(client.get(missing).status_code, 404)
+            self.assertEqual(client.post(f"{pp}api/state", json=self.initial_lesson).status_code, 200)
+            html = client.get(pp).text
+            self.assertIn('src="vendor/diff2html-ui.min.js"', html)
             self.assertIn('media="(prefers-color-scheme: light)"', html)
             self.assertIn('class="live-dot disconnected"', html)
-            self.assertEqual(client.get("/api/state").headers.get("Cache-Control"), "no-store")
-            self.assertNotEqual(client.get("/vendor/diff2html.min.css").headers.get("Cache-Control"), "no-store")
+            self.assertEqual(client.get(pp.rstrip("/"), follow_redirects=False).status_code, 307)
+            self.assertEqual(client.get(f"{pp}api/state").headers.get("Cache-Control"), "no-store")
+            self.assertNotEqual(client.get(f"{pp}vendor/diff2html.min.css").headers.get("Cache-Control"), "no-store")
+            self.assertEqual(client.get(f"{pp}api/state").json()["state"]["title"], "Sample Walkthrough")
 
-            state_payload = client.get("/api/state").json()
-            self.assertEqual(state_payload["state"]["title"], "Sample Walkthrough")
-
-            self.assertEqual(client.get(f"/api/file?path={quote('src/日本語.py')}").text, "# unicode\nprint('ok')\n")
+            self.assertEqual(client.get(f"{pp}api/file?path={quote('src/日本語.py')}").text, "# unicode\nprint('ok')\n")
             for bad_path in ("../outside.txt", ".git/HEAD", "src", "", "foo\x00bar"):
-                self.assertEqual(client.get(f"/api/file?path={quote(bad_path)}").status_code, 403)
-            self.assertEqual(client.get(f"/api/file?path={quote('does-not-exist.py')}").status_code, 404)
-            self.assertEqual(client.get(f"/api/file?path={quote('src/bin.dat')}").status_code, 415)
-            self.assertEqual(client.get(f"/api/file?path={quote('src/big.txt')}").status_code, 413)
+                self.assertEqual(client.get(f"{pp}api/file?path={quote(bad_path)}").status_code, 403)
+            self.assertEqual(client.get(f"{pp}api/file?path={quote('does-not-exist.py')}").status_code, 404)
+            self.assertEqual(client.get(f"{pp}api/file?path={quote('src/bin.dat')}").status_code, 415)
+            self.assertEqual(client.get(f"{pp}api/file?path={quote('src/big.txt')}").status_code, 413)
 
-    def test_diff_unborn_unicode_staged_working_end_of_options_and_history_migration(self) -> None:
+    def test_diff_and_worktree_isolation(self) -> None:
         git_repo = self.tmp / "git-repo"
         git_repo.mkdir()
         git(git_repo, "init", "-q", "-b", "main")
         git(git_repo, "config", "user.name", "Test User")
         git(git_repo, "config", "user.email", "test@example.com")
 
-        # Save a pre-commit lesson under path:<id>.
-        pane0, ctx0 = self._pane_and_client(git_repo)
+        _p0, ctx0, pp0 = self._pane_and_client(git_repo)
         with ctx0 as c0:
-            self.assertEqual(
-                c0.post("/api/state", json={**self.initial_lesson, "title": "Before Commit 1"}).status_code,
-                200,
-            )
+            self.assertEqual(c0.post(f"{pp0}api/state", json={**self.initial_lesson, "title": "Before Commit 1"}).status_code, 200)
 
         (git_repo / "app.py").write_text("v0-staged\n", encoding="utf-8")
         (git_repo / "日本語.py").write_text("unicode\n", encoding="utf-8")
         git(git_repo, "add", "-A")
         (git_repo / "app.py").write_text("v0-working\n", encoding="utf-8")
 
-        _pane_u, ctx_u = self._pane_and_client(git_repo)
+        _pu, ctx_u, pp_u = self._pane_and_client(git_repo)
         with ctx_u as client:
-            working_diff = client.get("/api/diff?spec=working").text
+            working_diff = client.get(f"{pp_u}api/diff?spec=working").text
             self.assertIn("+v0-working", working_diff)
             self.assertIn("日本語.py", working_diff)
 
@@ -174,155 +203,164 @@ class MentorWorkspaceTestCase(unittest.TestCase):
             git(git_repo, "add", "app.py")
             (git_repo / "app.py").write_text("v4-working\n", encoding="utf-8")
 
-            self.assertIn("+v4-working", client.get("/api/diff?spec=working").text)
-            self.assertIn("+v3-staged", client.get("/api/diff?spec=staged").text)
-            self.assertIn("-gone soon", client.get(f"/api/diff?spec={quote('HEAD~1..HEAD')}&path={quote('old.py')}").text)
+            self.assertIn("+v4-working", client.get(f"{pp_u}api/diff?spec=working").text)
+            self.assertIn("+v3-staged", client.get(f"{pp_u}api/diff?spec=staged").text)
+            self.assertIn("-gone soon", client.get(f"{pp_u}api/diff?spec={quote('HEAD~1..HEAD')}&path={quote('old.py')}").text)
 
             injected = self.tmp / "should-not-exist"
-            self.assertEqual(client.get(f"/api/diff?spec={quote(f'--output={injected}')}").status_code, 400)
+            self.assertEqual(client.get(f"{pp_u}api/diff?spec={quote(f'--output={injected}')}").status_code, 400)
             self.assertFalse(injected.exists())
 
-        # After commit 1, lesson history migrates automatically from path:<id> to git:<root12>.
-        _pane_after, ctx_after = self._pane_and_client(git_repo)
+        _pa, ctx_after, pp_after = self._pane_and_client(git_repo)
+        self.assertEqual(pp_after, pp0)
         with ctx_after as client_after:
-            self.assertEqual(client_after.get("/api/state").json()["state"]["title"], "Before Commit 1")
+            self.assertEqual(client_after.get(f"{pp_after}api/state").json()["state"]["title"], "Before Commit 1")
 
-    def test_worktrees_share_lesson_history_with_isolated_live_files(self) -> None:
         wt = self.tmp / "other-worktree"
         git(self.repo, "worktree", "add", "-q", "-b", "feat/other", str(wt))
         (self.repo / "code.txt").write_text("main version\n", encoding="utf-8")
         (wt / "code.txt").write_text("worktree version\n", encoding="utf-8")
 
-        p1, ctx1 = self._pane_and_client(self.repo)
-        _p2, ctx2 = self._pane_and_client(wt)
-        with ctx1 as c1, ctx2 as c2:
-            self.assertEqual(
-                c1.post("/api/state", json={**self.initial_lesson, "title": "Shared"}).status_code,
-                200,
-            )
-            self.assertEqual(c2.get("/api/state").json()["state"]["title"], "Shared")
-            self.assertEqual(c1.get("/api/file?path=code.txt").text, "main version\n")
-            self.assertEqual(c2.get("/api/file?path=code.txt").text, "worktree version\n")
+        root_main, store_main, _ = WORKSPACE_MOD.resolve_checkout(self.repo.resolve())
+        root_wt, store_wt, _ = WORKSPACE_MOD.resolve_checkout(wt.resolve())
+        pane = WORKSPACE_MOD.build_pane(idle_timeout=0, cache_dir=str(self.cache_dir))
+        inst_main = pane.register(str(root_main), store_key=store_main, meta={"repo_root": str(root_main)})
+        inst_wt = pane.register(str(root_wt), store_key=store_wt, meta={"repo_root": str(root_wt)})
+        self.assertNotEqual(inst_main.pane_id, inst_wt.pane_id)
 
-    def test_push_autostarts_detached_server_and_live_sse_updates(self) -> None:
-        env = {**os.environ, "MENTOR_CACHE_DIR": str(self.cache_dir)}
-        first_push = json.loads(
-            subprocess.run(
-                [sys.executable, str(WORKSPACE_PY), "push", "--repo", str(self.repo)],
-                input=json.dumps({**self.initial_lesson, "title": "Auto Started"}),
-                env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
-        )
-        self.assertEqual((first_push["status"], first_push["running"], first_push["reused"]), ("pushed", True, False))
-        base_url, port = first_push["url"], first_push["port"]
-        ident = identify(self.repo.resolve(), allow_non_git=True)
-        assert ident is not None
-        sf = server_state_path(self.cache_dir, WORKSPACE_MOD.instance_key(self.repo.resolve(), ident))
-        info = read_server_state(sf)
-        assert info is not None
-        self.addCleanup(lambda: self._kill_pid(info.pid))
+        pm, pw = pane_path(inst_main.pane_id), pane_path(inst_wt.pane_id)
+        with TestClient(pane, base_url="http://127.0.0.1") as client:
+            self.assertEqual(client.post(f"{pm}api/state", json={**self.initial_lesson, "title": "Shared"}).status_code, 200)
+            self.assertEqual(client.get(f"{pw}api/state").json()["state"]["title"], "Shared")
+            self.assertEqual(client.get(f"{pm}api/file?path=code.txt").text, "main version\n")
+            self.assertEqual(client.get(f"{pw}api/file?path=code.txt").text, "worktree version\n")
 
-        with urlopen(f"{base_url}api/state", timeout=3) as resp:
-            self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"]["title"], "Auto Started")
-
-        connected = threading.Event()
-        got = threading.Event()
-        received: dict[str, str] = {}
-
-        def reader() -> None:
-            try:
-                with urlopen(f"{base_url}events", timeout=5) as resp:
-                    for raw in resp:
-                        ln = raw.decode("utf-8").rstrip("\r\n")
-                        if ln == ": connected":
-                            connected.set()
-                        elif ln.startswith("event: "):
-                            received["event"] = ln[7:]
-                        elif ln.startswith("data: "):
-                            received["data"] = ln[6:]
-                            got.set()
-            except OSError:
-                return
-
-        threading.Thread(target=reader, daemon=True).start()
-        self.assertTrue(connected.wait(timeout=3))
-
-        second_push = json.loads(
-            subprocess.run(
-                [sys.executable, str(WORKSPACE_PY), "push", "--repo", str(self.repo)],
-                input=json.dumps({**self.initial_lesson, "title": "Live Lesson"}),
-                env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
-        )
-        self.assertEqual((second_push["status"], second_push["running"], second_push["reused"], second_push["port"]), ("pushed", True, True, port))
-        self.assertTrue(got.wait(timeout=3))
-        self.assertEqual(received["event"], "state")
-        self.assertEqual(json.loads(received["data"])["state"]["title"], "Live Lesson")
-
-    def test_live_pre_commit_server_migrates_cleanly_on_commit_one(self) -> None:
+    def test_live_hub_multirepo_and_commit_one_migration(self) -> None:
         git_repo = self.tmp / "commit1-repo"
         git_repo.mkdir()
         git(git_repo, "init", "-q", "-b", "main")
         git(git_repo, "config", "user.name", "Test User")
         git(git_repo, "config", "user.email", "test@example.com")
-        env = {**os.environ, "MENTOR_CACHE_DIR": str(self.cache_dir)}
+        env = {**os.environ, "LESSON_CACHE_DIR": str(self.cache_dir)}
 
         pre_push = json.loads(
-            subprocess.run(
-                [sys.executable, str(WORKSPACE_PY), "push", "--repo", str(git_repo)],
-                input=json.dumps({**self.initial_lesson, "title": "Before Commit"}),
+            self._run_ws(
+                "push",
+                "--repo",
+                str(git_repo),
+                "--port",
+                "0",
                 env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
+                stdin=json.dumps({**self.initial_lesson, "title": "Before Commit"}),
             ).stdout
         )
-        ident_pre = identify(git_repo.resolve(), allow_non_git=True)
-        assert ident_pre is not None
-        pre_info = read_server_state(server_state_path(self.cache_dir, WORKSPACE_MOD.instance_key(git_repo.resolve(), ident_pre)))
-        assert pre_info is not None
-        self.addCleanup(lambda: self._kill_pid(pre_info.pid))
+        expected_path = pane_path(pane_id_for_key(str(git_repo.resolve())))
+        port, url = pre_push["port"], pre_push["url"]
+        self.assertEqual(
+            (pre_push["status"], pre_push["running"], pre_push["reused"], pre_push["path"], url),
+            ("pushed", True, False, expected_path, f"http://127.0.0.1:{port}{expected_path}"),
+        )
+        hub_info = read_server_state(server_state_path(self.cache_dir))
+        assert hub_info is not None
+        self.addCleanup(lambda: self._kill_pid(hub_info.pid))
 
+        with urlopen(f"{url}api/state", timeout=3) as resp:
+            self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"]["title"], "Before Commit")
+
+        connected, got, events = self._open_sse(f"{url}events")
+        self.assertTrue(connected.wait(timeout=3))
+
+        # Pushing to a second repo reuses the shared hub without leaking onto the first repo's SSE stream.
+        repo_b = self.tmp / "repo-b"
+        repo_b.mkdir()
+        push_b = json.loads(
+            self._run_ws(
+                "push",
+                "--repo",
+                str(repo_b),
+                "--port",
+                "0",
+                env=env,
+                stdin=json.dumps({**self.initial_lesson, "title": "Other Repo"}),
+            ).stdout
+        )
+        self.assertEqual((push_b["reused"], push_b["port"]), (True, port))
+        self.assertNotEqual(push_b["path"], expected_path)
+        self.assertFalse(got.wait(timeout=0.25))
+
+        # Commit 1 migrates history from path:<id> to git:<root12> while the hub and SSE stream stay open.
         (git_repo / "README.md").write_text("# First\n", encoding="utf-8")
         git(git_repo, "add", "-A")
         git(git_repo, "commit", "-q", "-m", "first commit")
-
         post_push = json.loads(
-            subprocess.run(
-                [sys.executable, str(WORKSPACE_PY), "push", "--repo", str(git_repo)],
-                input=json.dumps({**self.initial_lesson, "title": "After Commit"}),
+            self._run_ws(
+                "push",
+                "--repo",
+                str(git_repo),
+                "--port",
+                "0",
                 env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=10,
+                stdin=json.dumps({**self.initial_lesson, "title": "After Commit"}),
             ).stdout
         )
-        ident_post = identify(git_repo.resolve(), allow_non_git=True)
-        assert ident_post is not None
-        post_info = read_server_state(server_state_path(self.cache_dir, WORKSPACE_MOD.instance_key(git_repo.resolve(), ident_post)))
-        assert post_info is not None
-        self.addCleanup(lambda: self._kill_pid(post_info.pid))
-        self.assertEqual(post_push["reused"], False)
-        self.assertNotEqual(post_push["port"], pre_push["port"])
+        self.assertEqual(
+            (post_push["reused"], post_push["port"], post_push["path"], post_push["url"]),
+            (True, port, expected_path, url),
+        )
+        self.assertTrue(got.wait(timeout=3))
+        self.assertEqual(events[0]["event"], "state")
+        self.assertEqual([h["title"] for h in json.loads(events[0]["data"])["history"]], ["After Commit", "Before Commit"])
+        with urlopen(f"{url}api/state", timeout=3) as resp:
+            self.assertEqual([h["title"] for h in json.loads(resp.read().decode("utf-8"))["history"]], ["After Commit", "Before Commit"])
 
-        with urlopen(f"{post_push['url']}api/state", timeout=3) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        self.assertEqual([h["title"] for h in payload["history"]], ["After Commit", "Before Commit"])
+    def test_fixed_port_stable_url_and_collision(self) -> None:
+        self.assertEqual(WORKSPACE_MOD.DEFAULT_PORT, 26644)
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        fixed_port = probe.getsockname()[1]
+        probe.close()
 
-    def test_push_stays_stdlib_only_and_corrupt_manifest_fails_cleanly(self) -> None:
+        env = {**os.environ, "LESSON_CACHE_DIR": str(self.cache_dir)}
+        expected_url = f"http://127.0.0.1:{fixed_port}{pane_path(pane_id_for_key(str(self.repo.resolve())))}"
+        sf = server_state_path(self.cache_dir)
+
+        started1 = json.loads(self._run_ws("serve", "--repo", str(self.repo), "--port", str(fixed_port), "--daemon", env=env).stdout)
+        info1 = read_server_state(sf)
+        assert info1 is not None
+        self.addCleanup(lambda: self._kill_pid(info1.pid))
+        self.assertEqual((started1["port"], started1["url"], started1["reused"]), (fixed_port, expected_url, False))
+
+        self._kill_pid(info1.pid)
+        deadline = time.monotonic() + 3.0
+        while sf.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        started2 = json.loads(self._run_ws("serve", "--repo", str(self.repo), "--port", str(fixed_port), "--daemon", env=env).stdout)
+        info2 = read_server_state(sf)
+        assert info2 is not None
+        self.addCleanup(lambda: self._kill_pid(info2.pid))
+        self.assertEqual((started2["port"], started2["url"], started2["reused"]), (fixed_port, expected_url, False))
+
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        self.addCleanup(blocker.close)
+        busy = self._run_ws(
+            "serve",
+            "--repo",
+            str(self.repo),
+            "--port",
+            str(blocker.getsockname()[1]),
+            "--daemon",
+            env={**os.environ, "LESSON_CACHE_DIR": str(self.tmp / "busy-cache")},
+            check=False,
+        )
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn("Error:", busy.stderr)
+
+    def test_cli_guards_stdlib_and_validation(self) -> None:
         script = (
-            "import importlib.util, io, json, sys; "
-            "from contextlib import redirect_stdout; "
+            "import importlib.util, sys; "
             f"spec = importlib.util.spec_from_file_location('lw', {str(WORKSPACE_PY)!r}); "
             "mod = importlib.util.module_from_spec(spec); "
             "spec.loader.exec_module(mod); "
@@ -331,43 +369,25 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         )
         subprocess.run([sys.executable, "-c", script], check=True, text=True, capture_output=True)
 
-        bad_manifest = self.tmp / "bad-manifest.json"
-        bad_manifest.write_text("{not-json", encoding="utf-8")
-        with mock.patch.object(WORKSPACE_MOD, "VENDOR_MANIFEST", bad_manifest):
-            err_push = io.StringIO()
-            with redirect_stderr(err_push):
-                rc_push = WORKSPACE_MOD.cmd_push(self.repo, None)
-            self.assertEqual(rc_push, 1)
-            self.assertIn("Error:", err_push.getvalue())
-
-            err_serve = io.StringIO()
-            with redirect_stderr(err_serve):
-                rc_serve = WORKSPACE_MOD.cmd_serve(self.repo)
-            self.assertEqual(rc_serve, 1)
-            self.assertIn("Error:", err_serve.getvalue())
-
-    def test_foreground_serve_sigterm_missing_vendor_and_validation(self) -> None:
-        env = {**os.environ, "MENTOR_CACHE_DIR": str(self.cache_dir)}
-        proc = subprocess.Popen(
-            [sys.executable, str(WORKSPACE_PY), "serve", "--repo", str(self.repo), "--port", "0"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(lambda: self._stop_server(proc))
-        assert proc.stdout is not None
-        info = json.loads(proc.stdout.readline().strip())
-        self.assertEqual(info["reused"], False)
-        self._stop_server(proc)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            WORKSPACE_MOD.main(["serve", "--daemon"])
+        self.assertEqual(ctx.exception.code, 2)
 
         empty_vendor = self.tmp / "empty-vendor"
         empty_vendor.mkdir()
         err = io.StringIO()
         with mock.patch.object(WORKSPACE_MOD, "VENDOR_DIR", empty_vendor), redirect_stderr(err):
-            rc = WORKSPACE_MOD.cmd_serve(self.repo, port=0, open_browser=False, idle_timeout=10.0)
-        self.assertEqual(rc, 1)
+            self.assertEqual(WORKSPACE_MOD.cmd_serve(self.repo, port=0, open_browser=False, idle_timeout=10.0), 1)
         self.assertIn("missing vendor asset", err.getvalue())
+
+        bad_manifest = self.tmp / "bad-manifest.json"
+        bad_manifest.write_text("{not-json", encoding="utf-8")
+        with mock.patch.object(WORKSPACE_MOD, "VENDOR_MANIFEST", bad_manifest):
+            for fn in (lambda: WORKSPACE_MOD.cmd_push(self.repo, None), lambda: WORKSPACE_MOD.cmd_serve(self.repo)):
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    self.assertEqual(fn(), 1)
+                self.assertIn("Error:", err_buf.getvalue())
 
         for bad in ([], {"title": 123}, {"steps": ["nope"]}, {"focusedFiles": ["src/app.py"]}):
             with self.assertRaises(ValueError):

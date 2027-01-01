@@ -54,19 +54,19 @@ Useful options:
 
 Because `state.json` is keyed strictly by immutable `stable_id` (`git:<root12>` or `path:<path12>`), renaming a repo directory or a note file never loses its checkpoint. Committed repos match notes by `*--<root12>.md` across HTTPS/SSH switches, changed remotes, moved directories, fresh clones, linked worktrees, and unrelated-history merges. Unborn and pre-Git directories use path-bound `<RepoName>--init-<path12>.md` so unrelated folders sharing a name never collide.
 
-`/lesson` runs `skills/lesson/scripts/lesson-workspace.py` with two subcommands emitting JSON:
-- `push --repo <path> [lesson.json]` (reads from file path or stdin): validates the lesson JSON, pushes it live over SSE if a checkout server is already running, or saves it to SQLite history (`~/.cache/mentor/state.db` or `MENTOR_CACHE_DIR`) and spawns a detached workspace server automatically. Returns `{"status": "pushed", "running": true, "port": ..., "url": ..., "reused": ...}`.
-- `serve --repo <path> [--daemon] [--open]`: reuses a running checkout server or binds `127.0.0.1` using Starlette, Uvicorn, and `sse-starlette`. It serves `skills/lesson/scripts/workspace/` alongside read-only repository files and unified or side-by-side Git diffs. Run `python3 skills/lesson/scripts/lesson-workspace.py serve --repo <path> --daemon --open` to reopen cached lessons from the lesson header dropdown.
+`/lesson` runs `skills/lesson/scripts/lesson-workspace.py` with two subcommands emitting JSON against a single shared localhost hub on `127.0.0.1:26644` (overridable via `--port`), serving each registered checkout at a stable URL `http://127.0.0.1:26644/p/<pane12>/`:
+- `push --repo <path> [--port N] [lesson.json]` (reads from file path or stdin): registers the checkout in `localpane`'s SQLite store (`~/.cache/lesson/state.db` or `LESSON_CACHE_DIR`), validates the lesson JSON, pushes it live over SSE if the hub is already running, or saves it and spawns the detached hub automatically. Returns `{"status": "pushed", "running": true, "port": 26644, "path": "/p/<pane12>/", "url": "http://127.0.0.1:26644/p/<pane12>/", "reused": ...}`.
+- `serve --repo <path> [--port N] [--daemon] [--open]`: registers the checkout and reuses the running hub or binds `127.0.0.1:26644` using Starlette, Uvicorn, and `sse-starlette`. It serves `skills/lesson/scripts/workspace/` alongside read-only repository files and unified or side-by-side Git diffs. Run `python3 skills/lesson/scripts/lesson-workspace.py serve --repo <path> --daemon --open` to reopen cached lessons from the lesson header dropdown.
 
 Pre-commit lesson history stored under `path:<path12>` migrates automatically to `git:<root12>` after commit 1.
 
 Two standalone packages in this `uv` workspace back `/catchup` and `/lesson`:
 - [`packages/repopin`](./packages/repopin/README.md) (zero-dependency): worktree-, rename-, merge-, and pre-Git-safe repository identity and external drift checkpoints keyed by `stable_id`.
-- [`packages/localpane`](./packages/localpane/README.md): ephemeral companion server on localhost with a fixed `/api/state` + `/events` SSE protocol, stdlib-only `push`, exact same-origin protection, detached startup, and idle auto-exit.
+- [`packages/localpane`](./packages/localpane/README.md): single-hub-per-app companion server on localhost with `/p/<pane12>/` instance routing, SQLite `instances` + history, scoped `/events` SSE, stdlib-only `push`, exact same-origin protection, detached startup, and idle auto-exit.
 
 The workspace inherits system colors and fonts via `Canvas`/`CanvasText` and `diff2html` theme variables.
 
-> **Security note:** `serve` binds to `127.0.0.1` with `TrustedHostMiddleware` (`127.0.0.1`, `localhost`), enforces exact same-origin (`http://<host>`) on all mutating HTTP methods, and requires `Content-Type: application/json` on `POST /api/state` to block cross-site browser writes. Any local process running on the same machine can still `POST` to `/api/state`, and `GET /api/file` can read any non-`.git` regular file under `--repo` (including `.gitignore`d files such as `.env`). Do not point it at directories holding secrets you do not want displayed in your browser.
+> **Security note:** `serve` binds to `127.0.0.1` with `TrustedHostMiddleware` (`127.0.0.1`, `localhost`), enforces exact same-origin (`http://<host>`) on all mutating HTTP methods, and requires `Content-Type: application/json` on `POST /p/<pane12>/api/state` to block cross-site browser writes. Any local process running on the same machine can still `POST` to `/p/<pane12>/api/state`, and `GET /p/<pane12>/api/file` can read any non-`.git` regular file under a registered checkout (including `.gitignore`d files such as `.env`). Do not point it at directories holding secrets you do not want displayed in your browser.
 
 ## Design Principles
 

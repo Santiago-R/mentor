@@ -1,4 +1,4 @@
-"""Stdlib-only cache paths, server discovery state, locking, and SQLite payload history."""
+"""Stdlib-only cache paths, server discovery state, locking, and SQLite pane history."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,19 +21,16 @@ from typing import Any
 @dataclass(frozen=True)
 class ServerInfo:
     port: int
-    url: str
-    key: str
+    app: str
     pid: int | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "port": self.port,
-            "url": self.url,
-            "key": self.key,
-        }
-        if self.pid is not None:
-            data["pid"] = self.pid
-        return data
+
+@dataclass(frozen=True)
+class PaneInstance:
+    pane_id: str
+    key: str
+    store_key: str
+    meta: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -41,18 +38,20 @@ class PushResult:
     status: str
     running: bool
     port: int | None = None
+    path: str | None = None
     url: str | None = None
     reused: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        data: dict[str, Any] = {"status": self.status, "running": self.running}
-        if self.port is not None:
-            data["port"] = self.port
-        if self.url is not None:
-            data["url"] = self.url
-        if self.reused is not None:
-            data["reused"] = self.reused
-        return data
+        return {k: v for k, v in asdict(self).items() if v is not None}
+
+
+def pane_id_for_key(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def pane_path(pane_id: str) -> str:
+    return f"/p/{pane_id}/"
 
 
 def cache_root(app: str, *, cache_dir: Path | str | None = None) -> Path:
@@ -86,21 +85,14 @@ def write_json_atomic(path: Path, data: Any) -> None:
         raise
 
 
-def _servers_dir(cache_dir: Path) -> Path:
-    d = cache_dir / "servers"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-def server_state_path(cache_dir: Path, key: str) -> Path:
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-    return cache_dir / "servers" / f"{digest}.json"
+def server_state_path(cache_dir: Path) -> Path:
+    return cache_dir / "server.json"
 
 
 @contextlib.contextmanager
-def server_lock(cache_dir: Path, key: str) -> Iterator[None]:
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-    lock_path = _servers_dir(cache_dir) / f"{digest}.lock"
+def server_lock(cache_dir: Path) -> Iterator[None]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = cache_dir / "server.lock"
     with lock_path.open("a+b") as fh:
         if os.name == "nt":
             import msvcrt
@@ -133,15 +125,15 @@ def read_server_state(server_file: Path) -> ServerInfo | None:
         data = json.loads(server_file.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return None
-        port, url, key = data["port"], data["url"], data["key"]
+        port, app = data["port"], data["app"]
         pid = data.get("pid")
         if type(port) is not int or not (1 <= port <= 65535):
             return None
-        if not isinstance(url, str) or not isinstance(key, str):
+        if not isinstance(app, str):
             return None
         if pid is not None and type(pid) is not int:
             return None
-        return ServerInfo(port=port, url=url, key=key, pid=pid)
+        return ServerInfo(port=port, app=app, pid=pid)
     except (OSError, KeyError, json.JSONDecodeError):
         return None
 
@@ -155,56 +147,8 @@ def cleanup_server_state(server_file: Path, port: int, *, pid: int | None = None
         server_file.unlink(missing_ok=True)
 
 
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        ERROR_ACCESS_DENIED = 5
-
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            return kernel32.GetLastError() == ERROR_ACCESS_DENIED
-        try:
-            exit_code = ctypes.c_ulong()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                return True
-            return exit_code.value == STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
-def sweep_stale_servers(cache_dir: Path, *, exclude: Path | None = None) -> int:
-    servers_dir = cache_dir / "servers"
-    try:
-        candidates = list(servers_dir.glob("*.json"))
-    except OSError:
-        return 0
-    removed = 0
-    for path in candidates:
-        if exclude is not None and path == exclude:
-            continue
-        info = read_server_state(path)
-        if info is not None and info.pid is not None and not pid_alive(info.pid):
-            with contextlib.suppress(OSError):
-                path.unlink()
-                removed += 1
-    return removed
-
-
 class HistoryStore:
-    """WAL-mode SQLite store for latest or bounded payload history."""
+    """WAL-mode SQLite store for registered pane instances and bounded payload history."""
 
     def __init__(
         self,
@@ -244,6 +188,17 @@ class HistoryStore:
                     )
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS instances (
+                        pane_id TEXT PRIMARY KEY,
+                        key TEXT NOT NULL UNIQUE,
+                        store_key TEXT NOT NULL,
+                        meta_json TEXT NOT NULL,
+                        updated_ns INTEGER NOT NULL
+                    )
+                    """
+                )
                 self._schema_ready = True
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:
@@ -257,6 +212,54 @@ class HistoryStore:
                     conn.commit()
         finally:
             conn.close()
+
+    def register_instance(
+        self,
+        key: str,
+        *,
+        store_key: str | None = None,
+        meta: dict[str, Any] | None = None,
+        migrate_from: str | None = None,
+    ) -> PaneInstance:
+        pid = pane_id_for_key(key)
+        sk = store_key if store_key is not None else key
+        if migrate_from:
+            self.migrate(migrate_from, sk)
+        meta_dict = dict(meta) if meta is not None else {}
+        with self._tx(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO instances (pane_id, key, store_key, meta_json, updated_ns)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (pane_id) DO UPDATE SET
+                    key = excluded.key,
+                    store_key = excluded.store_key,
+                    meta_json = excluded.meta_json,
+                    updated_ns = excluded.updated_ns
+                """,
+                (pid, key, sk, json.dumps(meta_dict), time.time_ns()),
+            )
+        return PaneInstance(pane_id=pid, key=key, store_key=sk, meta=meta_dict)
+
+    def get_instance(self, pane_id: str) -> PaneInstance | None:
+        if not pane_id or not self.db_path.is_file():
+            return None
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT pane_id, key, store_key, meta_json FROM instances WHERE pane_id = ?",
+                (pane_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        meta = json.loads(row["meta_json"])
+        if not isinstance(meta, dict):
+            raise ValueError("stored instance metadata must be a JSON object")
+        return PaneInstance(
+            pane_id=str(row["pane_id"]),
+            key=str(row["key"]),
+            store_key=str(row["store_key"]),
+            meta=meta,
+        )
 
     def _trim(self, conn: sqlite3.Connection, store_key: str) -> None:
         conn.execute(
@@ -339,7 +342,14 @@ class HistoryStore:
         if not old_store_key or old_store_key == new_store_key or not self.db_path.is_file():
             return 0
         with self._tx() as conn:
-            if conn.execute("SELECT 1 FROM items WHERE store_key = ? LIMIT 1", (old_store_key,)).fetchone() is None:
+            has_items = (
+                conn.execute("SELECT 1 FROM items WHERE store_key = ? LIMIT 1", (old_store_key,)).fetchone() is not None
+            )
+            has_insts = (
+                conn.execute("SELECT 1 FROM instances WHERE store_key = ? LIMIT 1", (old_store_key,)).fetchone()
+                is not None
+            )
+            if not has_items and not has_insts:
                 return 0
         with self._tx(write=True) as conn:
             cur = conn.execute(
@@ -348,5 +358,6 @@ class HistoryStore:
             )
             moved = cur.rowcount if cur.rowcount >= 0 else 0
             conn.execute("DELETE FROM items WHERE store_key = ?", (old_store_key,))
+            conn.execute("UPDATE instances SET store_key = ? WHERE store_key = ?", (new_store_key, old_store_key))
             self._trim(conn, new_store_key)
             return moved

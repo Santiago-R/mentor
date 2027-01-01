@@ -1,7 +1,7 @@
 [project]
 name = "localpane"
 version = "0.1.0"
-description = "Ephemeral companion server on localhost with FastAPI-style routing, stdlib push, live SSE updates, and idle auto-exit."
+description = "Single-hub-per-app companion server on localhost with /p/<pane_id>/ routing, stdlib push, scoped SSE, and idle auto-exit."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
