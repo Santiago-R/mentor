@@ -29,7 +29,6 @@ class ServerInfo:
 class PaneInstance:
     pane_id: str
     key: str
-    store_key: str
     meta: dict[str, Any]
 
 
@@ -177,14 +176,14 @@ class HistoryStore:
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS items (
-                        store_key TEXT NOT NULL,
+                        pane_id TEXT NOT NULL,
                         dedup_key TEXT NOT NULL,
                         id TEXT NOT NULL,
                         title TEXT NOT NULL,
                         saved_at TEXT NOT NULL,
                         updated_ns INTEGER NOT NULL,
                         payload_json TEXT NOT NULL,
-                        PRIMARY KEY (store_key, dedup_key)
+                        PRIMARY KEY (pane_id, dedup_key)
                     )
                     """
                 )
@@ -193,7 +192,6 @@ class HistoryStore:
                     CREATE TABLE IF NOT EXISTS instances (
                         pane_id TEXT PRIMARY KEY,
                         key TEXT NOT NULL UNIQUE,
-                        store_key TEXT NOT NULL,
                         meta_json TEXT NOT NULL,
                         updated_ns INTEGER NOT NULL
                     )
@@ -217,36 +215,30 @@ class HistoryStore:
         self,
         key: str,
         *,
-        store_key: str | None = None,
         meta: dict[str, Any] | None = None,
-        migrate_from: str | None = None,
     ) -> PaneInstance:
         pid = pane_id_for_key(key)
-        sk = store_key if store_key is not None else key
-        if migrate_from:
-            self.migrate(migrate_from, sk)
         meta_dict = dict(meta) if meta is not None else {}
         with self._tx(write=True) as conn:
             conn.execute(
                 """
-                INSERT INTO instances (pane_id, key, store_key, meta_json, updated_ns)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO instances (pane_id, key, meta_json, updated_ns)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT (pane_id) DO UPDATE SET
                     key = excluded.key,
-                    store_key = excluded.store_key,
                     meta_json = excluded.meta_json,
                     updated_ns = excluded.updated_ns
                 """,
-                (pid, key, sk, json.dumps(meta_dict), time.time_ns()),
+                (pid, key, json.dumps(meta_dict), time.time_ns()),
             )
-        return PaneInstance(pane_id=pid, key=key, store_key=sk, meta=meta_dict)
+        return PaneInstance(pane_id=pid, key=key, meta=meta_dict)
 
     def get_instance(self, pane_id: str) -> PaneInstance | None:
         if not pane_id or not self.db_path.is_file():
             return None
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT pane_id, key, store_key, meta_json FROM instances WHERE pane_id = ?",
+                "SELECT pane_id, key, meta_json FROM instances WHERE pane_id = ?",
                 (pane_id,),
             ).fetchone()
         if row is None:
@@ -257,44 +249,43 @@ class HistoryStore:
         return PaneInstance(
             pane_id=str(row["pane_id"]),
             key=str(row["key"]),
-            store_key=str(row["store_key"]),
             meta=meta,
         )
 
-    def _trim(self, conn: sqlite3.Connection, store_key: str) -> None:
+    def _trim(self, conn: sqlite3.Connection, pane_id: str) -> None:
         conn.execute(
             """
             DELETE FROM items
-            WHERE store_key = ? AND dedup_key NOT IN (
+            WHERE pane_id = ? AND dedup_key NOT IN (
                 SELECT dedup_key FROM items
-                WHERE store_key = ?
+                WHERE pane_id = ?
                 ORDER BY updated_ns DESC, rowid DESC
                 LIMIT ?
             )
             """,
-            (store_key, store_key, self.limit),
+            (pane_id, pane_id, self.limit),
         )
 
-    def _meta_rows(self, conn: sqlite3.Connection, store_key: str) -> list[dict[str, str]]:
+    def _meta_rows(self, conn: sqlite3.Connection, pane_id: str) -> list[dict[str, str]]:
         rows = conn.execute(
-            "SELECT id, title, saved_at FROM items WHERE store_key = ? ORDER BY updated_ns DESC, rowid DESC",
-            (store_key,),
+            "SELECT id, title, saved_at FROM items WHERE pane_id = ? ORDER BY updated_ns DESC, rowid DESC",
+            (pane_id,),
         ).fetchall()
         return [{"id": str(r["id"]), "title": str(r["title"]), "saved_at": str(r["saved_at"])} for r in rows]
 
-    def read(self, store_key: str, entry_id: str = "") -> tuple[dict[str, Any] | None, str, list[dict[str, str]]]:
+    def read(self, pane_id: str, entry_id: str = "") -> tuple[dict[str, Any] | None, str, list[dict[str, str]]]:
         if not self.db_path.is_file():
             return None, "", []
         with self._tx() as conn:
-            meta = self._meta_rows(conn, store_key)
+            meta = self._meta_rows(conn, pane_id)
             if not meta:
                 return None, "", meta
             target_id = entry_id if entry_id else meta[0]["id"]
             if entry_id and not any(m["id"] == entry_id for m in meta):
                 return None, "", meta
             row = conn.execute(
-                "SELECT payload_json FROM items WHERE store_key = ? AND id = ?",
-                (store_key, target_id),
+                "SELECT payload_json FROM items WHERE pane_id = ? AND id = ?",
+                (pane_id, target_id),
             ).fetchone()
             if row is None:
                 return None, "", meta
@@ -303,7 +294,7 @@ class HistoryStore:
             raise ValueError("stored payload must be a JSON object")
         return payload, target_id, meta
 
-    def record(self, store_key: str, payload: dict[str, Any]) -> tuple[list[dict[str, str]], str]:
+    def record(self, pane_id: str, payload: dict[str, Any]) -> tuple[list[dict[str, str]], str]:
         now_ns = time.time_ns()
         saved_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         title = (
@@ -321,43 +312,19 @@ class HistoryStore:
         with self._tx(write=True) as conn:
             row = conn.execute(
                 """
-                INSERT INTO items (store_key, dedup_key, id, title, saved_at, updated_ns, payload_json)
+                INSERT INTO items (pane_id, dedup_key, id, title, saved_at, updated_ns, payload_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (store_key, dedup_key) DO UPDATE SET
+                ON CONFLICT (pane_id, dedup_key) DO UPDATE SET
                     title = excluded.title,
                     saved_at = excluded.saved_at,
                     updated_ns = excluded.updated_ns,
                     payload_json = excluded.payload_json
                 RETURNING id
                 """,
-                (store_key, dkey, uuid.uuid4().hex, title, saved_at, now_ns, json.dumps(payload)),
+                (pane_id, dkey, uuid.uuid4().hex, title, saved_at, now_ns, json.dumps(payload)),
             ).fetchone()
             assert row is not None
             entry_id = str(row["id"])
-            self._trim(conn, store_key)
-            meta = self._meta_rows(conn, store_key)
+            self._trim(conn, pane_id)
+            meta = self._meta_rows(conn, pane_id)
         return meta, entry_id
-
-    def migrate(self, old_store_key: str, new_store_key: str) -> int:
-        if not old_store_key or old_store_key == new_store_key or not self.db_path.is_file():
-            return 0
-        with self._tx() as conn:
-            has_items = (
-                conn.execute("SELECT 1 FROM items WHERE store_key = ? LIMIT 1", (old_store_key,)).fetchone() is not None
-            )
-            has_insts = (
-                conn.execute("SELECT 1 FROM instances WHERE store_key = ? LIMIT 1", (old_store_key,)).fetchone()
-                is not None
-            )
-            if not has_items and not has_insts:
-                return 0
-        with self._tx(write=True) as conn:
-            cur = conn.execute(
-                "UPDATE OR IGNORE items SET store_key = ? WHERE store_key = ?",
-                (new_store_key, old_store_key),
-            )
-            moved = cur.rowcount if cur.rowcount >= 0 else 0
-            conn.execute("DELETE FROM items WHERE store_key = ?", (old_store_key,))
-            conn.execute("UPDATE instances SET store_key = ? WHERE store_key = ?", (new_store_key, old_store_key))
-            self._trim(conn, new_store_key)
-            return moved

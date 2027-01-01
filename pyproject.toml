@@ -1,7 +1,7 @@
 [project]
 name = "mentor-skills"
 version = "0.1.0"
-description = "Composable repository learning skills (/mentor, /catchup, /lesson)"
+description = "Composable repository learning skills (/mentor, /lesson)"
 requires-python = ">=3.12"
 dependencies = [
     "localpane",

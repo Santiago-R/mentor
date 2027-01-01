@@ -83,13 +83,11 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         }
 
     def _pane_and_client(self, repo: Path):
-        checkout_root, store_key, migrate_from = WORKSPACE_MOD.resolve_checkout(repo.resolve())
+        checkout_root = WORKSPACE_MOD.resolve_checkout(repo.resolve())
         pane = WORKSPACE_MOD.build_pane(idle_timeout=0, cache_dir=str(self.cache_dir))
         inst = pane.register(
             str(checkout_root),
-            store_key=store_key,
             meta={"repo_root": str(checkout_root)},
-            migrate_from=migrate_from,
         )
         return pane, TestClient(pane, base_url="http://127.0.0.1"), pane_path(inst.pane_id)
 
@@ -221,21 +219,21 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         (self.repo / "code.txt").write_text("main version\n", encoding="utf-8")
         (wt / "code.txt").write_text("worktree version\n", encoding="utf-8")
 
-        root_main, store_main, _ = WORKSPACE_MOD.resolve_checkout(self.repo.resolve())
-        root_wt, store_wt, _ = WORKSPACE_MOD.resolve_checkout(wt.resolve())
+        root_main = WORKSPACE_MOD.resolve_checkout(self.repo.resolve())
+        root_wt = WORKSPACE_MOD.resolve_checkout(wt.resolve())
         pane = WORKSPACE_MOD.build_pane(idle_timeout=0, cache_dir=str(self.cache_dir))
-        inst_main = pane.register(str(root_main), store_key=store_main, meta={"repo_root": str(root_main)})
-        inst_wt = pane.register(str(root_wt), store_key=store_wt, meta={"repo_root": str(root_wt)})
+        inst_main = pane.register(str(root_main), meta={"repo_root": str(root_main)})
+        inst_wt = pane.register(str(root_wt), meta={"repo_root": str(root_wt)})
         self.assertNotEqual(inst_main.pane_id, inst_wt.pane_id)
 
         pm, pw = pane_path(inst_main.pane_id), pane_path(inst_wt.pane_id)
         with TestClient(pane, base_url="http://127.0.0.1") as client:
-            self.assertEqual(client.post(f"{pm}api/state", json={**self.initial_lesson, "title": "Shared"}).status_code, 200)
-            self.assertEqual(client.get(f"{pw}api/state").json()["state"]["title"], "Shared")
+            self.assertEqual(client.post(f"{pm}api/state", json={**self.initial_lesson, "title": "Main Only"}).status_code, 200)
+            self.assertEqual(client.get(f"{pw}api/state").json()["state"], {})
             self.assertEqual(client.get(f"{pm}api/file?path=code.txt").text, "main version\n")
             self.assertEqual(client.get(f"{pw}api/file?path=code.txt").text, "worktree version\n")
 
-    def test_live_hub_multirepo_and_commit_one_migration(self) -> None:
+    def test_live_hub_multirepo_and_commit_one(self) -> None:
         git_repo = self.tmp / "commit1-repo"
         git_repo.mkdir()
         git(git_repo, "init", "-q", "-b", "main")
@@ -288,7 +286,7 @@ class MentorWorkspaceTestCase(unittest.TestCase):
         self.assertNotEqual(push_b["path"], expected_path)
         self.assertFalse(got.wait(timeout=0.25))
 
-        # Commit 1 migrates history from path:<id> to git:<root12> while the hub and SSE stream stay open.
+        # Commit 1 keeps the same checkout_root key, so history and the open SSE stream stay intact without migration.
         (git_repo / "README.md").write_text("# First\n", encoding="utf-8")
         git(git_repo, "add", "-A")
         git(git_repo, "commit", "-q", "-m", "first commit")

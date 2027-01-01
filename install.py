@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or uninstall the global Mentor skills (/lesson, /catchup, /mentor) via symlinks."""
+"""Install or uninstall the global Mentor skills (/lesson, /mentor) via symlinks."""
 
 from __future__ import annotations
 
@@ -18,22 +18,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_ROOT = REPO_ROOT / "skills"
 VENV_DIR = REPO_ROOT / ".venv"
-VENV_PYTHON = VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-STATE_SCRIPT = SKILLS_ROOT / "catchup" / "scripts" / "catchup-state.py"
+REPOPIN_DIR = REPO_ROOT / "packages" / "repopin"
 VENDOR_DIR = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor"
 VENDOR_MANIFEST = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor-manifest.json"
-SKILL_DEPS: dict[str, tuple[str, ...]] = {"mentor": ("catchup", "lesson")}
-
-HARNESSES = (
-    (".agents", ".agents/skills"),
-    (".claude", ".claude/skills"),
-    (".codex", ".codex/skills"),
-    (".gemini", ".gemini/config/skills"),
-    (".gemini/skills", ".gemini/skills"),
-    (".config/opencode", ".config/opencode/skills"),
-    (".pi", ".pi/agent/skills"),
-    (".cursor", ".cursor/skills"),
-)
+SKILL_DEPS: dict[str, tuple[str, ...]] = {"mentor": ("lesson",)}
 
 
 class InstallError(RuntimeError):
@@ -68,11 +56,17 @@ def load_vendor_assets() -> list[tuple[str, str, str]]:
 
 
 def discover_targets(custom: list[str], home: Path) -> list[Path]:
-    candidates = (
-        [Path(t).expanduser() for t in custom]
-        if custom
-        else [home / dst for probe, dst in HARNESSES if (home / probe).is_dir()] or [home / ".agents/skills"]
-    )
+    if custom:
+        candidates = [Path(t).expanduser() for t in custom]
+    else:
+        candidates = [home / ".agents" / "skills"]
+        claude_env = os.environ.get("CLAUDE_CONFIG_DIR")
+        claude_dir = Path(claude_env).expanduser() if claude_env else home / ".claude"
+        if claude_dir.is_dir():
+            candidates.append(claude_dir / "skills")
+        gemini_config = home / ".gemini" / "config"
+        if gemini_config.is_dir():
+            candidates.append(gemini_config / "skills")
     seen: set[Path] = set()
     deduped: list[Path] = []
     for path in candidates:
@@ -115,6 +109,16 @@ def ensure_venv() -> None:
         raise InstallError(f"uv sync failed: {exc}") from exc
 
 
+def ensure_repopin_tool() -> None:
+    if not shutil.which("uv"):
+        raise InstallError("uv is required. Install uv from https://docs.astral.sh/uv/ and re-run.")
+    print(f"Installing repopin CLI from {REPOPIN_DIR} with uv tool...")
+    try:
+        subprocess.run(["uv", "tool", "install", "--editable", "--force", str(REPOPIN_DIR)], check=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise InstallError(f"uv tool install repopin failed: {exc}") from exc
+
+
 def ensure_vendor_assets() -> None:
     assets = load_vendor_assets()
     VENDOR_DIR.mkdir(parents=True, exist_ok=True)
@@ -153,20 +157,6 @@ def ensure_vendor_assets() -> None:
                 entry.unlink(missing_ok=True)
 
 
-def init_mentor_home(mentor_home: Path) -> None:
-    if not VENV_PYTHON.is_file():
-        raise InstallError(f"Python environment not found at {VENV_DIR}")
-    env = {**os.environ, "MENTOR_HOME": str(mentor_home)}
-    try:
-        subprocess.run([str(VENV_PYTHON), str(STATE_SCRIPT), "init"], env=env, capture_output=True, text=True, check=True)
-    except subprocess.CalledProcessError as exc:
-        detail = exc.stderr.strip() or exc.stdout.strip() or str(exc)
-        raise InstallError(f"failed to initialize {mentor_home}: {detail}") from exc
-    except OSError as exc:
-        raise InstallError(f"failed to initialize {mentor_home}: {exc}") from exc
-    print(f"Initialized: {mentor_home}")
-
-
 def points_to_src(dest: Path, src: Path) -> bool:
     if not dest.is_symlink():
         return False
@@ -174,6 +164,32 @@ def points_to_src(dest: Path, src: Path) -> bool:
         return dest.resolve() == src.resolve()
     except OSError:
         return False
+
+
+def points_into_skills_root(dest: Path) -> bool:
+    if not dest.is_symlink():
+        return False
+    try:
+        root = SKILLS_ROOT.resolve()
+        resolved = (dest.parent / Path(os.readlink(dest))).resolve(strict=False)
+        return resolved != root and resolved.is_relative_to(root)
+    except OSError:
+        return False
+
+
+def prune_stale_links(target_dir: Path) -> bool:
+    if not target_dir.is_dir():
+        return True
+    ok = True
+    for entry in sorted(target_dir.iterdir()):
+        if points_into_skills_root(entry) and not entry.exists():
+            try:
+                entry.unlink()
+                print(f"Pruned stale link: {entry}")
+            except OSError as exc:
+                print(f"Error: could not prune stale link {entry}: {exc}", file=sys.stderr)
+                ok = False
+    return ok
 
 
 def install_one(target_dir: Path, src: Path, force: bool) -> bool:
@@ -233,13 +249,13 @@ def warn_broken_dependents(target_dir: Path, removed_names: set[str]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    epilog = "Detected harnesses: " + ", ".join(f"~/{dst}" for _, dst in HARNESSES)
+    epilog = "Default targets: ~/.agents/skills, plus $CLAUDE_CONFIG_DIR/skills (~/.claude/skills) and ~/.gemini/config/skills when present."
     parser = argparse.ArgumentParser(prog="install.py", description=__doc__, epilog=epilog)
     parser.add_argument("--target", dest="targets", action="append", default=[], metavar="DIR", help="Install/uninstall into a specific skills directory (repeatable).")
     parser.add_argument("--skill", dest="skills", action="append", default=[], metavar="NAME", help="Install/uninstall specific skill(s) only (repeatable; default: all).")
     parser.add_argument("--force", action="store_true", help="Replace an existing skill symlink pointing elsewhere.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--setup-only", action="store_true", help="Install Python .venv, verified frontend vendor assets, and initialize $MENTOR_HOME without linking skills.")
+    mode.add_argument("--setup-only", action="store_true", help="Install Python .venv, repopin CLI, and verified frontend vendor assets without linking skills.")
     mode.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
     args = parser.parse_args(argv)
 
@@ -247,7 +263,6 @@ def main(argv: list[str]) -> int:
         parser.error("--setup-only cannot be combined with --target or --skill.")
 
     home = Path.home()
-    mentor_home = Path(os.environ.get("MENTOR_HOME") or home / ".mentor").expanduser()
 
     try:
         skill_srcs: list[Path] = []
@@ -257,16 +272,13 @@ def main(argv: list[str]) -> int:
                 raise InstallError(f"no skills found under {SKILLS_ROOT}")
 
         selected_names = {p.name for p in skill_srcs}
-        needs_lesson_assets = args.setup_only or "lesson" in selected_names
-        needs_home_init = args.setup_only or "catchup" in selected_names
 
         if not args.uninstall:
             ensure_venv()
-            if needs_lesson_assets:
-                ensure_vendor_assets()
+            ensure_repopin_tool()
+            ensure_vendor_assets()
 
         if args.setup_only:
-            init_mentor_home(mentor_home)
             return 0
 
         targets = discover_targets(args.targets, home)
@@ -275,11 +287,10 @@ def main(argv: list[str]) -> int:
         for target in targets:
             results = [action(target, src, args.force) for src in skill_srcs]
             ok = ok and all(results)
+            if not args.uninstall or not args.skills:
+                ok = prune_stale_links(target) and ok
             if args.uninstall:
                 warn_broken_dependents(target, selected_names)
-
-        if not args.uninstall and ok and needs_home_init:
-            init_mentor_home(mentor_home)
         return 0 if ok else 1
     except InstallError as exc:
         print(f"Error: {exc}", file=sys.stderr)

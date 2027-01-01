@@ -7,9 +7,9 @@ Each `app` runs one hub process bound to `127.0.0.1` (`server.json` + `server.lo
 Built-in protocol:
 - `GET /api/health` returning `{"app": "<app>"}`
 - `GET /p/<pane_id>` redirecting (`307`) to `/p/<pane_id>/` (`index.html` from `static_dir`; bare `/` and `/index.html` return `404`)
-- `GET /p/<pane_id>/api/state` (optional `?id=<entry_id>`) returning `{"state": {...}, "active_id": "...", "history": [...], "pane_id": "...", "key": "...", "store_key": "..."}`
-- `POST /p/<pane_id>/api/state` updating SQLite history and broadcasting a scoped SSE `"state"` event on `GET /p/<pane_id>/events` (re-resolving `store_key` on wakeup so live `store_key` migrations keep streaming)
-- Custom routes registered via `@pane.get("/api/...")` automatically mount under `/p/<pane_id>/api/...` with `request.state.instance` (`pane_id`, `key`, `store_key`, `meta`) already validated (`404` on unknown IDs)
+- `GET /p/<pane_id>/api/state` (optional `?id=<entry_id>`) returning `{"state": {...}, "active_id": "...", "history": [...], "pane_id": "...", "key": "..."}`
+- `POST /p/<pane_id>/api/state` updating SQLite history and broadcasting a scoped SSE `"state"` event on `GET /p/<pane_id>/events`
+- Custom routes registered via `@pane.get("/api/...")` automatically mount under `/p/<pane_id>/api/...` with `request.state.instance` (`pane_id`, `key`, `meta`) already validated (`404` on unknown IDs)
 - Static files (including `index.html` and assets) are mounted under `/p/<pane_id>/`; UIs use relative URLs (`style.css`, `app.js`, `api/state`, `events`, custom `api/...`), so no client-side URL parsing is needed
 - Exact same-origin `Origin` checks on all mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`), `Content-Type: application/json` enforcement on `POST /p/<pane_id>/api/state`, `TrustedHostMiddleware(["127.0.0.1", "localhost"])`, and `Cache-Control: no-store` on `/api/health`, `/p/*/api/*`, and `/p/*/events`
 - Direct `http.client` loopback requests (immune to `HTTP_PROXY`/`http_proxy`)
@@ -17,7 +17,7 @@ Built-in protocol:
 
 ## Usage
 
-Use `push()` / `start_detached()` (or `localpane push` / `localpane serve --daemon`) for fast stdlib-only calls that never import Starlette or Uvicorn (both accept `migrate_from=` to move history and instances across `store_key`s), or define a `LocalPane` to serve custom routes:
+Use `push()` / `start_detached()` (or `localpane push` / `localpane serve --daemon`) for fast stdlib-only calls that never import Starlette or Uvicorn, or define a `LocalPane` to serve custom routes:
 
 ```python
 from starlette.exceptions import HTTPException

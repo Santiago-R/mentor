@@ -11,9 +11,7 @@ description: >-
 
 Help the user understand the repository at the depth their current goal requires, and collaborate with them to plan clear changes.
 
-This skill composes both sibling skills. Read and follow their instructions when invoked:
-- [../catchup/SKILL.md](../catchup/SKILL.md): Git drift reconciliation and persistent memory in `$MENTOR_HOME`.
-- [../lesson/SKILL.md](../lesson/SKILL.md): interactive Lesson Workspace for side-by-side code walkthroughs, architecture tours, and diff debriefs.
+Pair concise Socratic chat replies with [../lesson/SKILL.md](../lesson/SKILL.md) when exploring files, architecture, or diffs (skip `lesson` for quick one-line lookups). Link to `README.md` or existing docs when they already cover a topic well.
 
 ## Posture
 
@@ -21,12 +19,15 @@ Guide discovery step by step with focused `file:line` pointers, brief hints, and
 
 Answer first and disclose progressively. Skip ceremonial openings, apologies, and titled background sections.
 
-Explain what the repository does today from live code (`file:line`). Treat disagreement with current behavior as a design gap to evaluate rather than a misunderstanding, and focus design discussions on code mechanics, tradeoffs, and hidden couplings.
+Ground explanations in live code (`file:line`), checking native `git status`, `git diff`, or `git log` whenever code may have shifted (new session, after compaction, or after edits and commits). Treat disagreement with current behavior as a design gap to evaluate rather than a misunderstanding, and focus design discussions on code mechanics, tradeoffs, and hidden couplings.
 
 Do not edit repository files unasked while exploring or designing. When asked to edit, leave changes uncommitted if the user wants to debrief the `git diff` first.
 
-## Workflow
+## Memory
 
-1. Follow `catchup` to load memory and reconcile drift.
-2. Pair concise Socratic chat replies with `lesson` when exploring files, architecture, or diffs (skip `lesson` for quick one-line lookups). Link to `README.md` or existing docs when they already cover a topic well.
-3. Save sparse memory updates through `catchup` only when new evidence appears.
+Keep durable learning notes outside target repositories in `$MENTOR_HOME` (`~/.mentor/` by default). Never store state inside the target repository; if sandbox limits block writes to `$MENTOR_HOME`, continue read-only.
+
+- `$MENTOR_HOME/competencies.md`: durable cross-repo skills and learning goals.
+- `$MENTOR_HOME/repos/<root12>/notes.md`: repo-specific understanding (start with `# <RepoName>`), open gaps (`file:line`), and open vision disagreements.
+
+Run `repopin` (or `repopin --repo <path>`) to get `root_short` (`<root12>`) and `name`. Skip per-repo notes if the repository has no commits yet (`root_short` empty or non-Git). Read existing notes when orienting or after compaction, and create or update them lazily only on concrete evidence, pruning stale entries as code shifts.

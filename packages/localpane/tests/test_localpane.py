@@ -202,7 +202,7 @@ class LocalPaneTestCase(unittest.TestCase):
             self.assertEqual(client.get(f"{pp}api/state", headers={"Host": "evil.example"}).status_code, 400)
             self.assertEqual(client.get(f"{pp}api/state").json()["state"], {"passed": 7})
 
-    def test_history_sharing_migrate_and_stale_recovery(self) -> None:
+    def test_history_dedup_trim_and_stale_recovery(self) -> None:
         pane = LocalPane(
             "log-viewer",
             history_limit=2,
@@ -211,37 +211,29 @@ class LocalPaneTestCase(unittest.TestCase):
             cache_dir=self.cache_dir,
             idle_timeout=0,
         )
-        inst_a = pane.register("checkout-a", store_key="shared-bucket")
-        inst_b = pane.register("checkout-b", store_key="shared-bucket")
-        self.assertNotEqual(inst_a.pane_id, inst_b.pane_id)
+        inst = pane.register("checkout-a")
 
         with TestClient(pane, base_url="http://127.0.0.1") as client:
-            pa, pb = pane_path(inst_a.pane_id), pane_path(inst_b.pane_id)
+            pa = pane_path(inst.pane_id)
             id1 = client.post(f"{pa}api/state", json={"name": "Build", "v": 1}).json()["active_id"]
             client.post(f"{pa}api/state", json={"name": "Test", "v": 1})
             id2 = client.post(f"{pa}api/state", json={"name": "Build", "v": 2}).json()["active_id"]
             self.assertEqual(id2, id1)
             client.post(f"{pa}api/state", json={"name": "Lint", "v": 1})
-            self.assertEqual([h["title"] for h in client.get(f"{pb}api/state").json()["history"]], ["Lint", "Build"])
+            self.assertEqual([h["title"] for h in client.get(f"{pa}api/state").json()["history"]], ["Lint", "Build"])
 
-        # Pure reads / no-op migrate on a missing DB must not create the file.
+        # Pure reads on a missing DB must not create the file.
         hs = HistoryStore(self.tmp / "same-tick.db", limit=5)
         self.assertIsNone(hs.get_instance("missing"))
-        self.assertEqual(hs.read("old-key"), (None, "", []))
-        self.assertEqual(hs.migrate("old-key", "new-key"), 0)
+        self.assertEqual(hs.read("missing-pane"), (None, "", []))
         self.assertFalse((self.tmp / "same-tick.db").exists())
 
-        # Same-tick records must not collide, and migrate() moves both items and instances.
-        inst_old = hs.register_instance("migrated-pane", store_key="old-key")
+        # Same-tick records must not collide.
+        inst_same = hs.register_instance("same-pane")
         with mock.patch("localpane.store.time.time_ns", return_value=123456789):
-            hs.record("old-key", {"title": "First"})
-            hs.record("old-key", {"title": "Second"})
-        self.assertEqual(len(hs.read("old-key")[2]), 2)
-        self.assertEqual(hs.migrate("old-key", "new-key"), 2)
-        self.assertEqual((len(hs.read("old-key")[2]), len(hs.read("new-key")[2])), (0, 2))
-        migrated_inst = hs.get_instance(inst_old.pane_id)
-        assert migrated_inst is not None
-        self.assertEqual(migrated_inst.store_key, "new-key")
+            hs.record(inst_same.pane_id, {"title": "First"})
+            hs.record(inst_same.pane_id, {"title": "Second"})
+        self.assertEqual(len(hs.read(inst_same.pane_id)[2]), 2)
 
         # Corrupt server.json entries return None without deleting evidence.
         bad_sf = server_state_path(self.cache_dir)
@@ -267,7 +259,7 @@ class LocalPaneTestCase(unittest.TestCase):
         ):
             with self.assertRaises(PushError):
                 push("log-viewer", {"title": "Too Slow"}, key="slow-key", cache_dir=self.cache_dir)
-        self.assertEqual(HistoryStore(self.cache_dir / "state.db").read("slow-key"), (None, "", []))
+        self.assertEqual(HistoryStore(self.cache_dir / "state.db").read(pane_id_for_key("slow-key")), (None, "", []))
 
         pid_file = self.tmp / "bad-child.pid"
         bad_script = (
@@ -365,7 +357,6 @@ class LocalPaneTestCase(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=3), 0)
 
         self.assertEqual(self._cli("serve", "build-monitor", "--daemon", env=env, check=False).returncode, 2)
-        self.assertEqual(self._cli("serve", "build-monitor", "--store-key", "foo", env=env, check=False).returncode, 2)
 
         bare = subprocess.Popen(
             [sys.executable, "-m", "localpane.cli", "serve", "bare-hub-app", "--static", str(self.static_dir)],
@@ -380,13 +371,13 @@ class LocalPaneTestCase(unittest.TestCase):
         self.assertEqual(("port" in bare_info, bare_info["reused"], "url" in bare_info), (True, False, False))
         self._stop_proc(bare)
 
-    def test_scoped_sse_live_migration_and_port_mismatch(self) -> None:
+    def test_scoped_sse_and_port_mismatch(self) -> None:
         pane = LocalPane("scoped-app", cache_dir=self.cache_dir, idle_timeout=0)
         port, base_url = self._start_thread_server(pane)
         write_json_atomic(server_state_path(self.cache_dir), {"port": port, "app": "scoped-app"})
 
-        inst_a = pane.register("pane-a", store_key="store-a")
-        inst_b = pane.register("pane-b", store_key="store-b")
+        inst_a = pane.register("pane-a")
+        inst_b = pane.register("pane-b")
         pa, pb = pane_path(inst_a.pane_id), pane_path(inst_b.pane_id)
 
         with self.assertRaises(HTTPError) as ctx:
@@ -397,17 +388,20 @@ class LocalPaneTestCase(unittest.TestCase):
         conn_b, got_b, events_b = self._open_sse(f"{base_url}{pb.lstrip('/')}events")
         self.assertTrue(conn_a.wait(timeout=3) and conn_b.wait(timeout=3))
 
-        res_b = push("scoped-app", {"title": "B1"}, key="pane-b", store_key="store-b", cache_dir=self.cache_dir)
+        res_b = push("scoped-app", {"title": "B1"}, key="pane-b", cache_dir=self.cache_dir)
         self.assertEqual((res_b.status, res_b.port, res_b.path), ("pushed", port, pb))
         self.assertTrue(got_b.wait(timeout=3))
         self.assertFalse(got_a.wait(timeout=0.25))
-        self.assertEqual(json.loads(events_b[0]["data"])["state"], {"title": "B1"})
+        msg_b = json.loads(events_b[0]["data"])
+        self.assertEqual(msg_b["state"], {"title": "B1"})
+        self.assertNotIn("store_key", msg_b)
 
-        res_a = push("scoped-app", {"title": "Migrated"}, key="pane-a", store_key="store-a-migrated", cache_dir=self.cache_dir)
+        res_a = push("scoped-app", {"title": "A1"}, key="pane-a", cache_dir=self.cache_dir)
         self.assertEqual((res_a.status, res_a.port, res_a.path), ("pushed", port, pa))
         self.assertTrue(got_a.wait(timeout=3))
         msg_a = json.loads(events_a[0]["data"])
-        self.assertEqual((msg_a["state"], msg_a["store_key"]), ({"title": "Migrated"}, "store-a-migrated"))
+        self.assertEqual(msg_a["state"], {"title": "A1"})
+        self.assertNotIn("store_key", msg_a)
 
         other_port = port + 1 if port < 65535 else port - 1
         with self.assertRaises(RuntimeError):
@@ -416,23 +410,6 @@ class LocalPaneTestCase(unittest.TestCase):
             start_detached("scoped-app", [sys.executable, "-c", "pass"], port=other_port, cache_dir=self.cache_dir)
         with self.assertRaises(RuntimeError):
             push("scoped-app", {"title": "X"}, key="pane-a", port=other_port, cache_dir=self.cache_dir)
-
-        mig_cache = self.tmp / "mig-cache"
-        HistoryStore(mig_cache / "state.db", limit=5).record("old-s", {"title": "Pre"})
-        mig_info = start_detached(
-            "mig-app",
-            [sys.executable, "-m", "localpane.cli", "serve", "mig-app", "--port", "0", "--cache-dir", str(mig_cache)],
-            key="mig-k",
-            store_key="new-s",
-            migrate_from="old-s",
-            history_limit=5,
-            cache_dir=mig_cache,
-        )
-        mig_srv = read_server_state(server_state_path(mig_cache))
-        assert mig_srv is not None
-        self.addCleanup(lambda: self._kill_pid(mig_srv.pid))
-        with urlopen(f"{mig_info['url']}api/state", timeout=3) as resp:
-            self.assertEqual(json.loads(resp.read().decode("utf-8"))["state"], {"title": "Pre"})
 
 
 if __name__ == "__main__":

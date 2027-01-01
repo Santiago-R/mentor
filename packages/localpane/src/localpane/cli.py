@@ -29,7 +29,6 @@ def _serve_argv(args: argparse.Namespace) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("app", help="Application cache namespace")
-    common.add_argument("--store-key", default=None, help="History store key (defaults to --key)")
     common.add_argument("--static", dest="static_dir", default=None, help="Static assets directory to serve")
     common.add_argument("--history-limit", type=int, default=1, help="Number of history entries to keep (default: 1)")
     common.add_argument("--port", type=int, default=0, help="Hub port on 127.0.0.1 (default: 0 ephemeral)")
@@ -60,8 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     serve_p.add_argument("--daemon", action="store_true", help="Start detached in the background and print startup JSON")
 
     args = parser.parse_args(argv)
-    if args.command == "serve" and args.key is None and (args.daemon or args.open or args.store_key is not None):
-        parser.error("--daemon, --open, and --store-key require --key.")
+    if args.command == "serve" and args.key is None and (args.daemon or args.open):
+        parser.error("--daemon and --open require --key.")
 
     try:
         if args.command == "push":
@@ -78,7 +77,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.app,
                 payload,
                 key=args.key,
-                store_key=args.store_key,
                 history_limit=args.history_limit,
                 port=args.port,
                 cache_dir=args.cache_dir,
@@ -96,7 +94,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.app,
                 _serve_argv(args),
                 key=args.key,
-                store_key=args.store_key,
                 history_limit=args.history_limit,
                 port=args.port,
                 cache_dir=args.cache_dir,
@@ -114,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             idle_timeout=args.idle_timeout,
             cache_dir=args.cache_dir,
         )
-        pane.run(port=args.port, key=args.key, store_key=args.store_key, open=args.open)
+        pane.run(port=args.port, key=args.key, open=args.open)
         return 0
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         print(f"Error: {exc}", file=sys.stderr)

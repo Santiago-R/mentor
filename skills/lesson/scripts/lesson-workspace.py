@@ -56,12 +56,11 @@ def _lesson_dedup_key(lesson: dict[str, Any]) -> str:
     return _lesson_title(lesson).lower()
 
 
-def resolve_checkout(repo_root: Path) -> tuple[Path, str, str | None]:
+def resolve_checkout(repo_root: Path) -> Path:
     resolved_root = repo_root.resolve()
     ident = identify(resolved_root, allow_non_git=True)
     assert ident is not None
-    checkout_root = (ident.toplevel or resolved_root).resolve()
-    return checkout_root, ident.stable_id, (ident.path_key if ident.root_short else None)
+    return (ident.toplevel or resolved_root).resolve()
 
 
 def required_vendor_assets() -> list[str]:
@@ -256,14 +255,12 @@ def cmd_push(
         raw_text = Path(lesson_file).read_text(encoding="utf-8") if (lesson_file and lesson_file != "-") else sys.stdin.read()
         lesson = validate_lesson(json.loads(raw_text))
         cache_dir = os.environ.get(CACHE_DIR_ENV) or None
-        checkout_root, store_key, migrate_from = resolve_checkout(repo_root)
+        checkout_root = resolve_checkout(repo_root)
         res = push(
             APP_NAME,
             lesson,
             key=str(checkout_root),
-            store_key=store_key,
             meta={"repo_root": str(checkout_root)},
-            migrate_from=migrate_from,
             dedup_key=_lesson_dedup_key,
             item_title=_lesson_title,
             history_limit=MAX_HISTORY_ENTRIES,
@@ -293,15 +290,13 @@ def cmd_serve(
             build_pane(idle_timeout=idle_timeout, cache_dir=cache_dir).run(port=port, open=False, emit_json=True)
             return 0
 
-        checkout_root, store_key, migrate_from = resolve_checkout(repo_root)
+        checkout_root = resolve_checkout(repo_root)
         if daemon:
             info = start_detached(
                 APP_NAME,
                 _serve_argv(port=port, idle_timeout=idle_timeout),
                 key=str(checkout_root),
-                store_key=store_key,
                 meta={"repo_root": str(checkout_root)},
-                migrate_from=migrate_from,
                 history_limit=MAX_HISTORY_ENTRIES,
                 port=port,
                 cache_dir=cache_dir,
@@ -313,9 +308,7 @@ def cmd_serve(
         build_pane(idle_timeout=idle_timeout, cache_dir=cache_dir).run(
             port=port,
             key=str(checkout_root),
-            store_key=store_key,
             meta={"repo_root": str(checkout_root)},
-            migrate_from=migrate_from,
             open=open_browser,
         )
         return 0

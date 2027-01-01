@@ -129,9 +129,7 @@ def push(
     payload: dict[str, Any],
     *,
     key: str = "default",
-    store_key: str | None = None,
     meta: dict[str, Any] | None = None,
-    migrate_from: str | None = None,
     dedup_key: Callable[[dict[str, Any]], str] | None = None,
     item_title: Callable[[dict[str, Any]], str] | None = None,
     history_limit: int = 1,
@@ -152,7 +150,7 @@ def push(
         item_title=item_title,
     )
     existing = _find_matching_server(app, port=port, cache_dir=cache_dir)
-    instance = history.register_instance(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+    instance = history.register_instance(key, meta=meta)
     ppath = pane_path(instance.pane_id)
 
     if existing is not None:
@@ -181,7 +179,7 @@ def push(
             detail = resp_data.get("detail") if isinstance(resp_data, dict) else str(resp_data or "")
             raise PushError(f"server rejected payload ({status}): {detail}", status_code=status)
 
-    history.record(instance.store_key, payload)
+    history.record(instance.pane_id, payload)
     if start_argv is not None:
         started = spawn_detached(start_argv)
         bound_port = int(started["port"])
@@ -266,9 +264,7 @@ def start_detached(
     argv: list[str],
     *,
     key: str = "default",
-    store_key: str | None = None,
     meta: dict[str, Any] | None = None,
-    migrate_from: str | None = None,
     history_limit: int = 1,
     port: int = 0,
     cache_dir: Path | str | None = None,
@@ -278,7 +274,7 @@ def start_detached(
     existing = _find_matching_server(app, port=port, cache_dir=cache_dir)
     root = cache_root(app, cache_dir=cache_dir)
     history = HistoryStore(root / "state.db", limit=history_limit)
-    inst = history.register_instance(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+    inst = history.register_instance(key, meta=meta)
     ppath = pane_path(inst.pane_id)
 
     if existing is not None:

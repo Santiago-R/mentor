@@ -49,7 +49,7 @@ MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 def _reset_runtime_state(state: Any) -> None:
     state.cond = asyncio.Condition()
     state.version = 0
-    state.latest_by_key: dict[str, tuple[int, dict[str, Any]]] = {}
+    state.latest_by_pane: dict[str, tuple[int, dict[str, Any]]] = {}
     state.active_sse = 0
     state.no_clients_event = asyncio.Event()
     state.no_clients_event.set()
@@ -103,11 +103,9 @@ class LocalPane:
         self,
         key: str = "default",
         *,
-        store_key: str | None = None,
         meta: dict[str, Any] | None = None,
-        migrate_from: str | None = None,
     ) -> PaneInstance:
-        return self.history.register_instance(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+        return self.history.register_instance(key, meta=meta)
 
     def route(self, path: str, *, methods: list[str] | None = None):
         sub = path if path.startswith("/") else f"/{path}"
@@ -138,7 +136,6 @@ class LocalPane:
             "history": history,
             "pane_id": inst.pane_id,
             "key": inst.key,
-            "store_key": inst.store_key,
         }
 
     def build_app(self, *, _on_ready: Callable[[], None] | None = None) -> Starlette:
@@ -230,7 +227,7 @@ class LocalPane:
             inst: PaneInstance = request.state.instance
             entry_id = request.query_params.get("id", "")
             try:
-                payload, active_id, history = await asyncio.to_thread(pane.history.read, inst.store_key, entry_id)
+                payload, active_id, history = await asyncio.to_thread(pane.history.read, inst.pane_id, entry_id)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Unable to read state: {exc}") from exc
             if entry_id and payload is None:
@@ -251,7 +248,7 @@ class LocalPane:
                 raise HTTPException(HTTPStatus.BAD_REQUEST, "JSON root must be an object")
 
             try:
-                history, active_id = await asyncio.to_thread(pane.history.record, inst.store_key, body)
+                history, active_id = await asyncio.to_thread(pane.history.record, inst.pane_id, body)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Unable to save state: {exc}") from exc
 
@@ -259,13 +256,12 @@ class LocalPane:
             state = request.app.state
             async with state.cond:
                 state.version += 1
-                state.latest_by_key[inst.store_key] = (state.version, payload)
+                state.latest_by_pane[inst.pane_id] = (state.version, payload)
                 state.cond.notify_all()
             return JSONResponse(payload)
 
         async def get_events(request: Request) -> EventSourceResponse:
-            initial: PaneInstance = request.state.instance
-            pane_id = initial.pane_id
+            pane_id = request.state.instance.pane_id
             state = request.app.state
 
             async def event_generator():
@@ -279,16 +275,12 @@ class LocalPane:
                         async with state.cond:
                             await state.cond.wait_for(lambda: state.version != seen)
                             seen = state.version
-                        inst = await asyncio.to_thread(pane.history.get_instance, pane_id)
-                        if inst is None:
-                            return
-                        entry = state.latest_by_key.get(inst.store_key)
+                        entry = state.latest_by_pane.get(pane_id)
                         if entry is not None and entry[0] > sent_version:
                             sent_version = entry[0]
                             if await request.is_disconnected():
                                 return
-                            data = {**entry[1], "pane_id": inst.pane_id, "key": inst.key, "store_key": inst.store_key}
-                            yield JSONServerSentEvent(data=data, event=EVENT_NAME)
+                            yield JSONServerSentEvent(data=entry[1], event=EVENT_NAME)
                 finally:
                     state.active_sse -= 1
                     state.last_activity = time.monotonic()
@@ -336,9 +328,7 @@ class LocalPane:
         *,
         port: int = 0,
         key: str | None = None,
-        store_key: str | None = None,
         meta: dict[str, Any] | None = None,
-        migrate_from: str | None = None,
         open: bool = False,
         emit_json: bool = True,
     ) -> ServerInfo | None:
@@ -347,7 +337,7 @@ class LocalPane:
 
         display_path = ""
         if key is not None:
-            inst = self.register(key, store_key=store_key, meta=meta, migrate_from=migrate_from)
+            inst = self.register(key, meta=meta)
             display_path = pane_path(inst.pane_id)
 
         def _startup_info(p: int, *, reused: bool) -> dict[str, Any]:
