@@ -17,7 +17,7 @@ Built-in protocol:
 
 ## Usage
 
-Use `push()` / `start_detached()` (or `localpane push` / `localpane serve --daemon`) for fast stdlib-only calls that never import Starlette or Uvicorn, or define a `LocalPane` to serve custom routes:
+Use `push()`, `start_detached()`, `stop_server()`, and `find_server()` (or `localpane push`, `localpane serve --daemon`, `localpane status`, `localpane stop`) for fast stdlib-only calls that never import Starlette or Uvicorn, or define a `LocalPane` to serve custom routes (`start_detached()` returns a `StartResult` with `.to_dict()`, matching `PushResult`):
 
 ```python
 from starlette.exceptions import HTTPException
@@ -51,6 +51,8 @@ Or from the command line:
 ```bash
 localpane push build-monitor --key ./my-app --static ./ui --open < status.json
 localpane serve build-monitor --key ./my-app --static ./ui --daemon --open
+localpane status build-monitor
+localpane stop build-monitor
 ```
 
 > **Security note:** Browser writes are restricted to exact same-origin (`http://<host>`), and `POST /p/<pane_id>/api/state` requires `Content-Type: application/json`. Any local process that can reach `127.0.0.1` can `POST` to `/p/<pane_id>/api/state`.

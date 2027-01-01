@@ -261,9 +261,6 @@ def cmd_push(
             lesson,
             key=str(checkout_root),
             meta={"repo_root": str(checkout_root)},
-            dedup_key=_lesson_dedup_key,
-            item_title=_lesson_title,
-            history_limit=MAX_HISTORY_ENTRIES,
             port=port,
             cache_dir=cache_dir,
             start_argv=_serve_argv(port=port, idle_timeout=idle_timeout),
@@ -297,12 +294,11 @@ def cmd_serve(
                 _serve_argv(port=port, idle_timeout=idle_timeout),
                 key=str(checkout_root),
                 meta={"repo_root": str(checkout_root)},
-                history_limit=MAX_HISTORY_ENTRIES,
                 port=port,
                 cache_dir=cache_dir,
                 open=open_browser,
             )
-            print(json.dumps(info), flush=True)
+            print(json.dumps(info.to_dict()), flush=True)
             return 0
 
         build_pane(idle_timeout=idle_timeout, cache_dir=cache_dir).run(

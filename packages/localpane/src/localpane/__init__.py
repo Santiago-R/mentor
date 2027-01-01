@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from localpane.client import PushError, PushResult, find_server, push, spawn_detached, start_detached
+    from localpane.client import PushError, find_server, push, start_detached, stop_server
     from localpane.server import LocalPane
-    from localpane.store import PaneInstance, ServerInfo, cache_root, pane_id_for_key, pane_path
+    from localpane.store import PaneInstance, PushResult, ServerInfo, StartResult, cache_root, pane_id_for_key, pane_path
 
 __all__ = [
     "LocalPane",
@@ -15,22 +15,23 @@ __all__ = [
     "PushError",
     "PushResult",
     "ServerInfo",
+    "StartResult",
     "cache_root",
     "find_server",
     "pane_id_for_key",
     "pane_path",
     "push",
-    "spawn_detached",
     "start_detached",
+    "stop_server",
 ]
 
 
 def __getattr__(name: str) -> Any:
-    if name in {"push", "find_server", "spawn_detached", "start_detached", "PushError", "PushResult"}:
+    if name in {"push", "find_server", "start_detached", "stop_server", "PushError", "PushResult"}:
         from localpane import client
 
         return getattr(client, name)
-    if name in {"PaneInstance", "ServerInfo", "cache_root", "pane_id_for_key", "pane_path"}:
+    if name in {"PaneInstance", "ServerInfo", "StartResult", "cache_root", "pane_id_for_key", "pane_path"}:
         from localpane import store
 
         return getattr(store, name)

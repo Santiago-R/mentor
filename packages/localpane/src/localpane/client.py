@@ -6,8 +6,10 @@ import contextlib
 import http.client
 import json
 import os
+import signal
 import subprocess
 import threading
+import time
 import webbrowser
 from collections.abc import Callable
 from http import HTTPStatus
@@ -18,7 +20,9 @@ from localpane.store import (
     HistoryStore,
     PushResult,
     ServerInfo,
+    StartResult,
     cache_root,
+    cleanup_server_state,
     pane_path,
     read_server_state,
     server_state_path,
@@ -26,7 +30,7 @@ from localpane.store import (
 
 HEALTH_PATH = "/api/health"
 
-__all__ = ["PushError", "PushResult", "find_server", "push", "spawn_detached", "start_detached"]
+__all__ = ["PushError", "PushResult", "StartResult", "find_server", "push", "start_detached", "stop_server"]
 
 
 class PushError(RuntimeError):
@@ -124,6 +128,35 @@ def _read_stream_bounded(stream: Any, *, timeout: float = 2.0) -> str:
     return box.get("data", "").strip()
 
 
+def _post_state(
+    port: int,
+    ppath: str,
+    pane_id: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float,
+    reused: bool,
+) -> PushResult:
+    status, resp_data = _loopback_json(
+        "POST",
+        port,
+        f"{ppath}api/state",
+        body=payload,
+        timeout=timeout,
+    )
+    if status == HTTPStatus.OK and isinstance(resp_data, dict) and resp_data.get("pane_id") == pane_id:
+        return PushResult(
+            status="pushed",
+            running=True,
+            port=port,
+            path=ppath,
+            url=f"http://127.0.0.1:{port}{ppath}",
+            reused=reused,
+        )
+    detail = resp_data.get("detail") if isinstance(resp_data, dict) else str(resp_data or "")
+    raise PushError(f"server rejected payload ({status}): {detail}", status_code=status)
+
+
 def push(
     app: str,
     payload: dict[str, Any],
@@ -155,46 +188,28 @@ def push(
 
     if existing is not None:
         try:
-            status, resp_data = _loopback_json(
-                "POST",
-                existing.port,
-                f"{ppath}api/state",
-                body=payload,
-                timeout=timeout,
-            )
+            return _post_state(existing.port, ppath, instance.pane_id, payload, timeout=timeout, reused=True)
         except TimeoutError as exc:
             raise PushError(f"timed out pushing state to server on port {existing.port}") from exc
         except (OSError, http.client.HTTPException):
             server_file.unlink(missing_ok=True)
-        else:
-            if status == HTTPStatus.OK and isinstance(resp_data, dict) and resp_data.get("pane_id") == instance.pane_id:
-                return PushResult(
-                    status="pushed",
-                    running=True,
-                    port=existing.port,
-                    path=ppath,
-                    url=f"http://127.0.0.1:{existing.port}{ppath}",
-                    reused=True,
-                )
-            detail = resp_data.get("detail") if isinstance(resp_data, dict) else str(resp_data or "")
-            raise PushError(f"server rejected payload ({status}): {detail}", status_code=status)
+
+    if start_argv is not None:
+        started = _spawn_detached(start_argv)
+        bound_port = int(started["port"])
+        reused = bool(started.get("reused", False))
+        try:
+            return _post_state(bound_port, ppath, instance.pane_id, payload, timeout=timeout, reused=reused)
+        except TimeoutError as exc:
+            raise PushError(f"timed out pushing state to server on port {bound_port}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise PushError(f"failed pushing state to started server on port {bound_port}: {exc}") from exc
 
     history.record(instance.pane_id, payload)
-    if start_argv is not None:
-        started = spawn_detached(start_argv)
-        bound_port = int(started["port"])
-        return PushResult(
-            status="pushed",
-            running=True,
-            port=bound_port,
-            path=ppath,
-            url=f"http://127.0.0.1:{bound_port}{ppath}",
-            reused=bool(started.get("reused", False)),
-        )
     return PushResult(status="saved", running=False, path=ppath)
 
 
-def spawn_detached(argv: list[str], *, timeout: float = 10.0) -> dict[str, Any]:
+def _spawn_detached(argv: list[str], *, timeout: float = 10.0) -> dict[str, Any]:
     popen_kwargs: dict[str, Any] = {
         "env": {**os.environ, "_LOCALPANE_DETACHED": "1"},
         "stdin": subprocess.DEVNULL,
@@ -265,30 +280,64 @@ def start_detached(
     *,
     key: str = "default",
     meta: dict[str, Any] | None = None,
-    history_limit: int = 1,
     port: int = 0,
     cache_dir: Path | str | None = None,
     open: bool = False,
     timeout: float = 10.0,
-) -> dict[str, Any]:
+) -> StartResult:
     existing = _find_matching_server(app, port=port, cache_dir=cache_dir)
     root = cache_root(app, cache_dir=cache_dir)
-    history = HistoryStore(root / "state.db", limit=history_limit)
+    history = HistoryStore(root / "state.db")
     inst = history.register_instance(key, meta=meta)
     ppath = pane_path(inst.pane_id)
 
     if existing is not None:
         bound_port, reused = existing.port, True
     else:
-        started = spawn_detached(argv, timeout=timeout)
+        started = _spawn_detached(argv, timeout=timeout)
         bound_port, reused = int(started["port"]), bool(started.get("reused", False))
 
-    info: dict[str, Any] = {
-        "port": bound_port,
-        "path": ppath,
-        "url": f"http://127.0.0.1:{bound_port}{ppath}",
-        "reused": reused,
-    }
+    result = StartResult(
+        port=bound_port,
+        path=ppath,
+        url=f"http://127.0.0.1:{bound_port}{ppath}",
+        reused=reused,
+    )
     if open:
-        webbrowser.open(info["url"])
-    return info
+        webbrowser.open(result.url)
+    return result
+
+
+def stop_server(
+    app: str,
+    *,
+    cache_dir: Path | str | None = None,
+    timeout: float = 3.0,
+) -> bool:
+    root = cache_root(app, cache_dir=cache_dir)
+    server_file = server_state_path(root)
+    existing = find_server(app, cache_dir=cache_dir)
+    if existing is None:
+        return False
+    if existing.pid is None or existing.pid <= 0:
+        raise RuntimeError(f"server for app {app!r} on port {existing.port} has no recorded PID")
+
+    try:
+        os.kill(existing.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        cleanup_server_state(server_file, existing.port, pid=existing.pid)
+        return True
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status, data = _loopback_json("GET", existing.port, HEALTH_PATH, timeout=0.2)
+        except (OSError, http.client.HTTPException):
+            cleanup_server_state(server_file, existing.port, pid=existing.pid)
+            return True
+        if status != HTTPStatus.OK or not isinstance(data, dict) or data.get("app") != app:
+            cleanup_server_state(server_file, existing.port, pid=existing.pid)
+            return True
+        time.sleep(0.05)
+
+    raise RuntimeError(f"server for app {app!r} (pid {existing.pid}) did not stop within {timeout}s")

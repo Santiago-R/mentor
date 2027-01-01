@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Any
 
 
+SCHEMA_VERSION = 1
+
+
 @dataclass(frozen=True)
 class ServerInfo:
     port: int
@@ -45,6 +48,17 @@ class PushResult:
         return {k: v for k, v in asdict(self).items() if v is not None}
 
 
+@dataclass(frozen=True)
+class StartResult:
+    port: int
+    path: str
+    url: str
+    reused: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 def pane_id_for_key(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
 
@@ -53,7 +67,22 @@ def pane_path(pane_id: str) -> str:
     return f"/p/{pane_id}/"
 
 
+def _validate_app_name(app: str) -> str:
+    if (
+        not isinstance(app, str)
+        or not app
+        or app in {".", ".."}
+        or "/" in app
+        or "\\" in app
+        or "\x00" in app
+        or Path(app).name != app
+    ):
+        raise ValueError(f"invalid app name: {app!r}")
+    return app
+
+
 def cache_root(app: str, *, cache_dir: Path | str | None = None) -> Path:
+    _validate_app_name(app)
     if cache_dir is not None:
         return Path(cache_dir).expanduser()
     if os.name == "nt":
@@ -173,30 +202,44 @@ class HistoryStore:
         try:
             if needs_init:
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS items (
-                        pane_id TEXT NOT NULL,
-                        dedup_key TEXT NOT NULL,
-                        id TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        saved_at TEXT NOT NULL,
-                        updated_ns INTEGER NOT NULL,
-                        payload_json TEXT NOT NULL,
-                        PRIMARY KEY (pane_id, dedup_key)
-                    )
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS instances (
-                        pane_id TEXT PRIMARY KEY,
-                        key TEXT NOT NULL UNIQUE,
-                        meta_json TEXT NOT NULL,
-                        updated_ns INTEGER NOT NULL
-                    )
-                    """
-                )
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                if version != SCHEMA_VERSION:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                        if version != SCHEMA_VERSION:
+                            conn.execute("DROP TABLE IF EXISTS items")
+                            conn.execute("DROP TABLE IF EXISTS instances")
+                            conn.execute(
+                                """
+                                CREATE TABLE items (
+                                    pane_id TEXT NOT NULL,
+                                    dedup_key TEXT NOT NULL,
+                                    id TEXT NOT NULL,
+                                    title TEXT NOT NULL,
+                                    saved_at TEXT NOT NULL,
+                                    updated_ns INTEGER NOT NULL,
+                                    payload_json TEXT NOT NULL,
+                                    PRIMARY KEY (pane_id, dedup_key)
+                                )
+                                """
+                            )
+                            conn.execute(
+                                """
+                                CREATE TABLE instances (
+                                    pane_id TEXT PRIMARY KEY,
+                                    key TEXT NOT NULL UNIQUE,
+                                    meta_json TEXT NOT NULL,
+                                    updated_ns INTEGER NOT NULL
+                                )
+                                """
+                            )
+                            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                        conn.commit()
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.rollback()
+                        raise
                 self._schema_ready = True
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:

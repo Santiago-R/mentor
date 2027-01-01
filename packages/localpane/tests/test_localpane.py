@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -26,14 +27,17 @@ from starlette.testclient import TestClient
 from localpane import (
     LocalPane,
     PushError,
+    StartResult,
+    cache_root,
     find_server,
     pane_id_for_key,
     pane_path,
     push,
-    spawn_detached,
     start_detached,
+    stop_server,
 )
-from localpane.store import HistoryStore, read_server_state, server_state_path, write_json_atomic
+from localpane.client import _spawn_detached
+from localpane.store import HistoryStore, SCHEMA_VERSION, read_server_state, server_state_path, write_json_atomic
 
 
 class LocalPaneTestCase(unittest.TestCase):
@@ -142,11 +146,12 @@ class LocalPaneTestCase(unittest.TestCase):
 
     def test_push_import_stays_stdlib_only(self) -> None:
         code = (
-            "import sys; "
+            "import sys, localpane; "
             "from localpane import ("
-            "  push, find_server, spawn_detached, start_detached, PushError, PushResult, "
+            "  push, find_server, start_detached, stop_server, PushError, PushResult, StartResult, "
             "  ServerInfo, PaneInstance, cache_root, pane_id_for_key, pane_path"
             "); "
+            "assert 'spawn_detached' not in localpane.__all__; "
             "bad = [m for m in ('starlette', 'uvicorn', 'sse_starlette') if m in sys.modules]; "
             "assert not bad, f'unexpected heavy imports: {bad}'"
         )
@@ -268,7 +273,7 @@ class LocalPaneTestCase(unittest.TestCase):
             "print('not-json-warning', flush=True); time.sleep(30)"
         )
         with self.assertRaises(RuntimeError):
-            spawn_detached([sys.executable, "-c", bad_script], timeout=5.0)
+            _spawn_detached([sys.executable, "-c", bad_script], timeout=5.0)
         child_pid = int(pid_file.read_text(encoding="utf-8"))
         self.addCleanup(lambda: self._kill_pid(child_pid))
         with self.assertRaises(ProcessLookupError):
@@ -318,12 +323,27 @@ class LocalPaneTestCase(unittest.TestCase):
         )
         self.assertEqual((reuse["port"], reuse["path"], reuse["reused"]), (port, ppath, True))
 
+        st_running = json.loads(self._cli("status", "build-monitor", env=env).stdout)
+        self.assertEqual((st_running["app"], st_running["running"], st_running["port"], st_running["pid"]), ("build-monitor", True, port, info.pid))
+
         connected, got, events = self._open_sse(f"{url}events")
         self.assertTrue(connected.wait(timeout=3))
         pushed = push("build-monitor", {"passed": 99}, key="proj-cli", cache_dir=app_cache)
         self.assertEqual((pushed.status, pushed.running, pushed.port, pushed.path), ("pushed", True, port, ppath))
         self.assertTrue(got.wait(timeout=3))
         self.assertEqual((events[0]["event"], json.loads(events[0]["data"])["state"]), ("state", {"passed": 99}))
+
+        stopped1 = json.loads(self._cli("stop", "build-monitor", env=env).stdout)
+        self.assertEqual(stopped1, {"app": "build-monitor", "stopped": True})
+        st_stopped = json.loads(self._cli("status", "build-monitor", env=env).stdout)
+        self.assertEqual(st_stopped, {"app": "build-monitor", "running": False})
+        stopped2 = json.loads(self._cli("stop", "build-monitor", env=env).stdout)
+        self.assertEqual(stopped2, {"app": "build-monitor", "stopped": False})
+
+        bad_open = self._cli("push", "offline-app", "--key", "cli-open", "--open", env=env, stdin='{"step":"no"}', check=False)
+        self.assertNotEqual(bad_open.returncode, 0)
+        self.assertIn("--open requires", bad_open.stderr)
+        self.assertFalse((xdg / "offline-app" / "state.db").exists())
 
         offline = json.loads(self._cli("push", "offline-app", "--key", "cli-offline", env=env, stdin='{"step":"offline"}').stdout)
         self.assertEqual(offline, {"status": "saved", "running": False, "path": pane_path(pane_id_for_key("cli-offline"))})
@@ -410,6 +430,79 @@ class LocalPaneTestCase(unittest.TestCase):
             start_detached("scoped-app", [sys.executable, "-c", "pass"], port=other_port, cache_dir=self.cache_dir)
         with self.assertRaises(RuntimeError):
             push("scoped-app", {"title": "X"}, key="pane-a", port=other_port, cache_dir=self.cache_dir)
+
+    def test_schema_reset_app_validation_and_cold_start_race(self) -> None:
+        # Invalid app names are rejected up front.
+        for bad_app in ("", ".", "..", "../oops", "a/b", "a\\b", "a\x00b"):
+            with self.assertRaises(ValueError):
+                cache_root(bad_app)
+
+        # Legacy user_version=0 DB with old store_key schema is reset cleanly.
+        legacy_db = self.tmp / "legacy.db"
+        conn = sqlite3.connect(legacy_db)
+        conn.execute("CREATE TABLE items (store_key TEXT NOT NULL, payload_json TEXT NOT NULL)")
+        conn.execute("CREATE TABLE instances (pane_id TEXT PRIMARY KEY, store_key TEXT NOT NULL)")
+        conn.execute("INSERT INTO items VALUES ('old', '{}')")
+        conn.commit()
+        conn.close()
+
+        hs = HistoryStore(legacy_db, limit=2)
+        inst = hs.register_instance("fresh-key")
+        hs.record(inst.pane_id, {"title": "New"})
+        self.assertEqual(hs.read(inst.pane_id)[0], {"title": "New"})
+        conn = sqlite3.connect(legacy_db)
+        try:
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(items)").fetchall()]
+        finally:
+            conn.close()
+        self.assertEqual(ver, SCHEMA_VERSION)
+        self.assertIn("pane_id", cols)
+        self.assertNotIn("store_key", cols)
+
+        # Cold-start push routes through the hub (hub's history_limit/dedup_key apply, and reused=True still broadcasts).
+        race_cache = self.tmp / "race-cache"
+        pane = LocalPane(
+            "race-app",
+            history_limit=2,
+            dedup_key=lambda d: d["title"].lower(),
+            item_title=lambda d: d["title"],
+            cache_dir=race_cache,
+            idle_timeout=0,
+        )
+        race_inst = pane.register("race-key")
+        port, base_url = self._start_thread_server(pane)
+        rp = pane_path(race_inst.pane_id)
+
+        conn_sse, got_sse, events_sse = self._open_sse(f"{base_url}{rp.lstrip('/')}events")
+        self.assertTrue(conn_sse.wait(timeout=3))
+
+        with (
+            mock.patch("localpane.client._find_matching_server", return_value=None),
+            mock.patch("localpane.client._spawn_detached", return_value={"port": port, "reused": True}) as spawn_mock,
+        ):
+            r1 = push("race-app", {"title": "One", "v": 1}, key="race-key", cache_dir=race_cache, start_argv=["dummy"])
+            r2 = push("race-app", {"title": "Two", "v": 1}, key="race-key", cache_dir=race_cache, start_argv=["dummy"])
+            r3 = push("race-app", {"title": "One", "v": 2}, key="race-key", cache_dir=race_cache, start_argv=["dummy"])
+            r4 = push("race-app", {"title": "Three", "v": 1}, key="race-key", cache_dir=race_cache, start_argv=["dummy"])
+        self.assertEqual(spawn_mock.call_count, 4)
+        self.assertEqual((r1.status, r1.port, r1.reused, r4.reused), ("pushed", port, True, True))
+        self.assertTrue(got_sse.wait(timeout=3))
+        self.assertEqual(json.loads(events_sse[0]["data"])["state"], {"title": "One", "v": 1})
+        with urlopen(f"{base_url}{rp.lstrip('/')}api/state", timeout=3) as resp:
+            self.assertEqual([h["title"] for h in json.loads(resp.read().decode("utf-8"))["history"]], ["Three", "One"])
+
+        # start_detached returns a StartResult dataclass.
+        started = start_detached(
+            "start-res-app",
+            [sys.executable, "-m", "localpane.cli", "serve", "start-res-app", "--port", "0", "--cache-dir", str(self.tmp / "sr-cache")],
+            key="sr-key",
+            cache_dir=self.tmp / "sr-cache",
+        )
+        self.assertIsInstance(started, StartResult)
+        self.assertEqual((started.reused, started.path), (False, pane_path(pane_id_for_key("sr-key"))))
+        self.assertTrue(stop_server("start-res-app", cache_dir=self.tmp / "sr-cache"))
+        self.assertFalse(stop_server("start-res-app", cache_dir=self.tmp / "sr-cache"))
 
 
 if __name__ == "__main__":
