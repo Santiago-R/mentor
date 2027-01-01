@@ -15,7 +15,7 @@ Here `<skill-dir>` is the directory containing this `SKILL.md`. Use `python` ins
 
 ## Workflow
 
-1. Read the relevant live files (or `git diff`) so every path and line range matches current code, then push the lesson JSON (from stdin or a file path). `push` validates the payload, starts the shared workspace hub detached if needed, and prints JSON with `status`, `running`, `port`, `path`, `url`, and `reused`:
+1. Read the relevant live files (or `git diff`) so every path and line range matches current code, then push the lesson JSON (from stdin or a file path). `push` validates the payload, starts the shared workspace hub detached if needed, and prints JSON with `status`, `running`, `port`, `path`, `url`, and `reused`. Run `push` (and `serve --daemon`) outside any network-isolated or process-reaping sandbox so the detached `127.0.0.1` hub outlives the command and stays reachable from the host browser:
 
 ```bash
 python3 <skill-dir>/scripts/lesson-workspace.py push --repo <repo-root> <<'EOF'
