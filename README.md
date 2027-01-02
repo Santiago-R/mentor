@@ -30,7 +30,7 @@ By default, skills link into `~/.agents/skills`, plus `$CLAUDE_CONFIG_DIR/skills
 | --- | --- |
 | `--skill NAME` | Install or uninstall specific skill(s) (repeatable). `mentor` includes `lesson`. |
 | `--target DIR` | Link into a specific skills directory instead of defaults (repeatable). |
-| `--setup-only` | Set up `.venv/`, `repopin`, and frontend assets without linking skills. |
+| `--setup-only` | Set up `.venv/` and frontend assets without linking skills. |
 | `--uninstall` | Remove skill links pointing to this repository. |
 | `MENTOR_HOME` | Override the `~/.mentor` memory directory. |
 
@@ -44,10 +44,7 @@ By default, skills link into `~/.agents/skills`, plus `$CLAUDE_CONFIG_DIR/skills
 /lesson walk me through how authentication works in this repo
 ```
 
-Two standalone packages back the skills:
-
-- [`repopin`](./packages/repopin/README.md): returns a stable ID for any Git repository across renames, clones, worktrees, remote changes, and merges.
-- [`localpane`](./packages/localpane/README.md): gives any CLI tool or script a live localhost browser UI with SSE updates and per-key history.
+[`localpane`](./packages/localpane/README.md) is a standalone package for live localhost browser UIs with SSE updates and per-key history.
 
 ## Future Directions
 
@@ -57,7 +54,6 @@ Two standalone packages back the skills:
 ## Testing
 
 ```bash
-uv run python -W error::DeprecationWarning -m unittest discover -s packages/repopin/tests -v
 uv run python -W error::DeprecationWarning -m unittest discover -s packages/localpane/tests -v
 uv run python -W error::DeprecationWarning -m unittest discover -s tests -v
 ```

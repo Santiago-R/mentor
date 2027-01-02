@@ -6,7 +6,6 @@ requires-python = ">=3.12"
 members = [
     "localpane",
     "mentor-skills",
-    "repopin",
 ]
 
 [[package]]
@@ -119,7 +118,6 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "localpane" },
-    { name = "repopin" },
 ]
 
 [package.dev-dependencies]
@@ -128,18 +126,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "localpane", editable = "packages/localpane" },
-    { name = "repopin", editable = "packages/repopin" },
-]
+requires-dist = [{ name = "localpane", editable = "packages/localpane" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "httpx2", specifier = ">=2.0" }]
-
-[[package]]
-name = "repopin"
-version = "0.1.0"
-source = { editable = "packages/repopin" }
 
 [[package]]
 name = "sse-starlette"

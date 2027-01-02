@@ -18,7 +18,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_ROOT = REPO_ROOT / "skills"
 VENV_DIR = REPO_ROOT / ".venv"
-REPOPIN_DIR = REPO_ROOT / "packages" / "repopin"
 VENDOR_DIR = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor"
 VENDOR_MANIFEST = SKILLS_ROOT / "lesson" / "scripts" / "workspace" / "vendor-manifest.json"
 SKILL_DEPS: dict[str, tuple[str, ...]] = {"mentor": ("lesson",)}
@@ -107,16 +106,6 @@ def ensure_venv() -> None:
         subprocess.run(["uv", "sync", "--project", str(REPO_ROOT), "--frozen", "--no-dev"], check=True)
     except (subprocess.CalledProcessError, OSError) as exc:
         raise InstallError(f"uv sync failed: {exc}") from exc
-
-
-def ensure_repopin_tool() -> None:
-    if not shutil.which("uv"):
-        raise InstallError("uv is required. Install uv from https://docs.astral.sh/uv/ and re-run.")
-    print(f"Installing repopin CLI from {REPOPIN_DIR} with uv tool...")
-    try:
-        subprocess.run(["uv", "tool", "install", "--editable", "--force", str(REPOPIN_DIR)], check=True)
-    except (subprocess.CalledProcessError, OSError) as exc:
-        raise InstallError(f"uv tool install repopin failed: {exc}") from exc
 
 
 def ensure_vendor_assets() -> None:
@@ -255,7 +244,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--skill", dest="skills", action="append", default=[], metavar="NAME", help="Install/uninstall specific skill(s) only (repeatable; default: all).")
     parser.add_argument("--force", action="store_true", help="Replace an existing skill symlink pointing elsewhere.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--setup-only", action="store_true", help="Install Python .venv, repopin CLI, and verified frontend vendor assets without linking skills.")
+    mode.add_argument("--setup-only", action="store_true", help="Install Python .venv and verified frontend vendor assets without linking skills.")
     mode.add_argument("--uninstall", action="store_true", help="Remove installed skill symlinks pointing to this repository.")
     args = parser.parse_args(argv)
 
@@ -275,7 +264,6 @@ def main(argv: list[str]) -> int:
 
         if not args.uninstall:
             ensure_venv()
-            ensure_repopin_tool()
             ensure_vendor_assets()
 
         if args.setup_only:

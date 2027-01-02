@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local Lesson Workspace backed by localpane and repopin."""
+"""Read-only local Lesson Workspace backed by localpane."""
 
 from __future__ import annotations
 
@@ -45,7 +45,6 @@ if __name__ == "__main__":
     ensure_venv_python()
 
 from localpane import push, start_detached  # noqa: E402
-from repopin import identify  # noqa: E402
 
 
 def _lesson_title(lesson: dict[str, Any]) -> str:
@@ -58,9 +57,18 @@ def _lesson_dedup_key(lesson: dict[str, Any]) -> str:
 
 def resolve_checkout(repo_root: Path) -> Path:
     resolved_root = repo_root.resolve()
-    ident = identify(resolved_root, allow_non_git=True)
-    assert ident is not None
-    return (ident.toplevel or resolved_root).resolve()
+    res = subprocess.run(
+        ["git", "-C", str(resolved_root), "rev-parse", "--path-format=absolute", "--show-toplevel"],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(res.stdout.strip()).resolve()
+    return resolved_root
 
 
 def required_vendor_assets() -> list[str]:

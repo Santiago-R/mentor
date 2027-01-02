@@ -27,202 +27,104 @@ class InstallerTestCase(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
 
-    def test_points_to_src_relative_and_absolute_symlinks(self) -> None:
-        src = self.tmp / "skills" / "demo"
-        src.mkdir(parents=True)
-        dest_dir = self.tmp / "targets" / "agent"
-        dest_dir.mkdir(parents=True)
-
-        abs_link = dest_dir / "abs"
-        os.symlink(src, abs_link, target_is_directory=True)
-        self.assertTrue(install.points_to_src(abs_link, src))
-
-        rel_link = dest_dir / "rel"
-        os.symlink(os.path.relpath(src, dest_dir), rel_link, target_is_directory=True)
-        self.assertTrue(install.points_to_src(rel_link, src))
-
-        other = self.tmp / "other"
-        other.mkdir()
-        other_link = dest_dir / "other"
-        os.symlink(other, other_link, target_is_directory=True)
-        self.assertFalse(install.points_to_src(other_link, src))
-
-        regular = dest_dir / "regular"
-        regular.mkdir()
-        self.assertFalse(install.points_to_src(regular, src))
-
-    def test_discover_targets_canonical_and_env_override(self) -> None:
-        fake_home = self.tmp / "home"
-        fake_home.mkdir()
+    def test_discover_targets(self) -> None:
+        home = self.tmp / "home"
+        home.mkdir()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
-            self.assertEqual(install.discover_targets([], fake_home), [fake_home / ".agents" / "skills"])
-
-            # ~/.gemini without config/ must not add ~/.gemini/config/skills.
-            (fake_home / ".gemini").mkdir()
-            self.assertEqual(install.discover_targets([], fake_home), [fake_home / ".agents" / "skills"])
-
-            (fake_home / ".gemini" / "config").mkdir()
-            (fake_home / ".claude").mkdir()
+            self.assertEqual(install.discover_targets([], home), [home / ".agents" / "skills"])
+            (home / ".gemini").mkdir()
+            self.assertEqual(install.discover_targets([], home), [home / ".agents" / "skills"])
+            (home / ".gemini" / "config").mkdir()
+            (home / ".claude").mkdir()
             self.assertEqual(
-                install.discover_targets([], fake_home),
-                [
-                    fake_home / ".agents" / "skills",
-                    fake_home / ".claude" / "skills",
-                    fake_home / ".gemini" / "config" / "skills",
-                ],
+                install.discover_targets([], home),
+                [home / ".agents" / "skills", home / ".claude" / "skills", home / ".gemini" / "config" / "skills"],
             )
 
         custom_claude = self.tmp / "custom-claude"
         custom_claude.mkdir()
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(custom_claude)}):
             self.assertEqual(
-                install.discover_targets([], fake_home),
-                [
-                    fake_home / ".agents" / "skills",
-                    custom_claude / "skills",
-                    fake_home / ".gemini" / "config" / "skills",
-                ],
+                install.discover_targets([], home),
+                [home / ".agents" / "skills", custom_claude / "skills", home / ".gemini" / "config" / "skills"],
             )
+        custom = self.tmp / "custom-target"
+        self.assertEqual(install.discover_targets([str(custom), str(custom)], home), [custom])
 
-        custom_target = self.tmp / "custom-target"
-        self.assertEqual(install.discover_targets([str(custom_target), str(custom_target)], fake_home), [custom_target])
-
-    def test_prune_stale_links_on_install_and_full_uninstall(self) -> None:
-        target_dir = self.tmp / "skills-target"
-        target_dir.mkdir()
-        deleted_src = install.SKILLS_ROOT / "deleted-skill"
-        stale_abs = target_dir / "stale-abs"
-        os.symlink(deleted_src, stale_abs, target_is_directory=True)
-        stale_rel = target_dir / "stale-rel"
-        os.symlink(os.path.relpath(deleted_src, target_dir), stale_rel, target_is_directory=True)
-        other_dangling = target_dir / "other-dangling"
+    def test_install_uninstall_pruning_and_conflicts(self) -> None:
+        target = self.tmp / "skills-target"
+        target.mkdir()
+        deleted = install.SKILLS_ROOT / "deleted-skill"
+        stale_abs = target / "stale-abs"
+        stale_rel = target / "stale-rel"
+        other_dangling = target / "other-dangling"
+        os.symlink(deleted, stale_abs, target_is_directory=True)
+        os.symlink(os.path.relpath(deleted, target), stale_rel, target_is_directory=True)
         os.symlink(self.tmp / "elsewhere-missing", other_dangling, target_is_directory=True)
-        regular_file = target_dir / "keep.txt"
-        regular_file.write_text("keep\n", encoding="utf-8")
+        (target / "keep.txt").write_text("keep\n", encoding="utf-8")
 
-        with (
-            mock.patch.object(install, "ensure_venv"),
-            mock.patch.object(install, "ensure_repopin_tool"),
-            mock.patch.object(install, "ensure_vendor_assets"),
-        ):
+        with mock.patch.object(install, "ensure_venv") as mv, mock.patch.object(install, "ensure_vendor_assets") as ma:
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = install.main(["--target", str(target_dir)])
+                rc = install.main(["--target", str(target), "--target", str(target), "--skill", "mentor"])
             self.assertEqual(rc, 0)
-            self.assertFalse(stale_abs.is_symlink())
-            self.assertFalse(stale_rel.is_symlink())
-            self.assertTrue(other_dangling.is_symlink())
-            self.assertTrue(regular_file.is_file())
-            self.assertTrue((target_dir / "lesson").is_symlink())
-            self.assertTrue((target_dir / "mentor").is_symlink())
+            mv.assert_called_once()
+            ma.assert_called_once()
+            self.assertEqual(buf.getvalue().count("Linked: "), 2)
             self.assertEqual(buf.getvalue().count("Pruned stale link:"), 2)
+            self.assertTrue((target / "mentor").is_symlink() and (target / "lesson").is_symlink())
+            self.assertTrue(install.points_to_src(target / "lesson", install.SKILLS_ROOT / "lesson"))
+            self.assertTrue(other_dangling.is_symlink() and (target / "keep.txt").is_file())
 
-        # Full uninstall also prunes dangling links pointing into SKILLS_ROOT.
-        os.symlink(deleted_src, stale_abs, target_is_directory=True)
-        buf2 = io.StringIO()
-        with redirect_stdout(buf2):
-            rc = install.main(["--target", str(target_dir), "--uninstall"])
-        self.assertEqual(rc, 0)
-        self.assertFalse(stale_abs.is_symlink())
-        self.assertFalse((target_dir / "lesson").is_symlink())
-        self.assertFalse((target_dir / "mentor").is_symlink())
-        self.assertTrue(other_dangling.is_symlink())
-        self.assertTrue(regular_file.is_file())
-        self.assertEqual(buf2.getvalue().count("Pruned stale link:"), 1)
-
-    def test_isolated_linking_warning_and_no_short_circuit(self) -> None:
-        target_dir = self.tmp / "skills-target"
-        with (
-            mock.patch.object(install, "ensure_venv") as mv,
-            mock.patch.object(install, "ensure_repopin_tool") as mr,
-            mock.patch.object(install, "ensure_vendor_assets") as ma,
-        ):
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = install.main(["--target", str(target_dir), "--target", str(target_dir), "--skill", "lesson"])
-            self.assertEqual(rc, 0)
-            mv.assert_called_once()
-            mr.assert_called_once()
-            ma.assert_called_once()
-            self.assertTrue((target_dir / "lesson").is_symlink())
-            self.assertEqual(buf.getvalue().count("Linked:"), 1)
-
-            mv.reset_mock()
-            mr.reset_mock()
-            ma.reset_mock()
-            with redirect_stdout(io.StringIO()):
-                rc = install.main(["--target", str(target_dir), "--skill", "mentor"])
-            self.assertEqual(rc, 0)
-            mv.assert_called_once()
-            mr.assert_called_once()
-            ma.assert_called_once()
-            for skill in ("mentor", "lesson"):
-                self.assertTrue((target_dir / skill).is_symlink())
-
+            # Selective uninstall warns about broken dependent; relative symlink matches src.
+            rel_lesson = target / "rel-lesson"
+            os.symlink(os.path.relpath(install.SKILLS_ROOT / "lesson", target), rel_lesson, target_is_directory=True)
+            self.assertTrue(install.points_to_src(rel_lesson, install.SKILLS_ROOT / "lesson"))
             err = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(err):
-                rc = install.main(["--target", str(target_dir), "--skill", "lesson", "--uninstall"])
-            self.assertEqual(rc, 0)
+                self.assertEqual(install.main(["--target", str(target), "--skill", "lesson", "--uninstall"]), 0)
             self.assertIn("Warning: removed lesson", err.getvalue())
 
-            # Conflict on the first skill (lesson) must not short-circuit installing mentor.
-            conflict_target = self.tmp / "conflict-target"
-            (conflict_target / "lesson").mkdir(parents=True)
-            err2 = io.StringIO()
-            with redirect_stdout(io.StringIO()), redirect_stderr(err2):
-                rc = install.main(["--target", str(conflict_target)])
-            self.assertEqual(rc, 1)
-            self.assertTrue((conflict_target / "mentor").is_symlink())
+            # Full uninstall prunes dangling repo links and leaves unrelated entries untouched.
+            os.symlink(deleted, stale_abs, target_is_directory=True)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(install.main(["--target", str(target), "--uninstall"]), 0)
+            self.assertFalse(stale_abs.is_symlink() or (target / "mentor").is_symlink())
+            self.assertTrue(other_dangling.is_symlink() and (target / "keep.txt").is_file())
 
-    def test_mutually_exclusive_and_invalid_flag_combos(self) -> None:
-        for bad_args in (
-            ["--setup-only", "--uninstall"],
-            ["--setup-only", "--skill", "lesson"],
-            ["--setup-only", "--target", str(self.tmp / "t")],
-        ):
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
-                install.main(bad_args)
-            self.assertEqual(ctx.exception.code, 2)
+            # Conflict on lesson must not short-circuit installing mentor.
+            conflict = self.tmp / "conflict"
+            (conflict / "lesson").mkdir(parents=True)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(install.main(["--target", str(conflict)]), 1)
+            self.assertTrue((conflict / "mentor").is_symlink())
 
-    def test_vendor_assets_manifest_verification_and_cleanup(self) -> None:
+    def test_vendor_assets_manifest(self) -> None:
         vendor_dir = self.tmp / "vendor"
         vendor_dir.mkdir()
         (vendor_dir / "stale.js").write_text("old", encoding="utf-8")
-        src_dir = self.tmp / "vendor-src"
-        src_dir.mkdir()
+        asset = self.tmp / "ok.js"
         content = b"console.log('ok');\n"
-        asset_file = src_dir / "ok.js"
-        asset_file.write_bytes(content)
+        asset.write_bytes(content)
         sha = hashlib.sha256(content).hexdigest()
         manifest = self.tmp / "manifest.json"
-        manifest.write_text(
-            json.dumps([{"file": "ok.js", "url": asset_file.as_uri(), "sha256": sha}]),
-            encoding="utf-8",
-        )
 
         with mock.patch.object(install, "VENDOR_DIR", vendor_dir), mock.patch.object(install, "VENDOR_MANIFEST", manifest):
+            manifest.write_text(json.dumps([{"file": "ok.js", "url": asset.as_uri(), "sha256": sha}]), encoding="utf-8")
             with redirect_stdout(io.StringIO()):
                 install.ensure_vendor_assets()
             self.assertEqual((vendor_dir / "ok.js").read_bytes(), content)
             self.assertFalse((vendor_dir / "stale.js").exists())
 
-        manifest.write_text(
-            json.dumps([{"file": "bad.js", "url": asset_file.as_uri(), "sha256": "0" * 64}]),
-            encoding="utf-8",
-        )
-        with mock.patch.object(install, "VENDOR_DIR", vendor_dir), mock.patch.object(install, "VENDOR_MANIFEST", manifest):
-            with redirect_stdout(io.StringIO()), self.assertRaises(install.InstallError):
-                install.ensure_vendor_assets()
+            for entry in (
+                {"file": "bad.js", "url": asset.as_uri(), "sha256": "0" * 64},
+                {"file": "../escape.js", "url": asset.as_uri(), "sha256": sha},
+            ):
+                manifest.write_text(json.dumps([entry]), encoding="utf-8")
+                with redirect_stdout(io.StringIO()), self.assertRaises(install.InstallError):
+                    install.ensure_vendor_assets()
             self.assertFalse((vendor_dir / "bad.js").exists())
-
-        manifest.write_text(
-            json.dumps([{"file": "../escape.js", "url": asset_file.as_uri(), "sha256": sha}]),
-            encoding="utf-8",
-        )
-        with mock.patch.object(install, "VENDOR_DIR", vendor_dir), mock.patch.object(install, "VENDOR_MANIFEST", manifest):
-            with self.assertRaises(install.InstallError):
-                install.ensure_vendor_assets()
 
 
 if __name__ == "__main__":

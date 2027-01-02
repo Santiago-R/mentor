@@ -5,7 +5,6 @@ description = "Composable repository learning skills (/mentor, /lesson)"
 requires-python = ">=3.12"
 dependencies = [
     "localpane",
-    "repopin",
 ]
 
 [dependency-groups]
@@ -21,4 +20,3 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 localpane = { workspace = true }
-repopin = { workspace = true }

@@ -30,4 +30,4 @@ Keep durable learning notes outside target repositories in `$MENTOR_HOME` (`~/.m
 - `$MENTOR_HOME/competencies.md`: durable cross-repo skills and learning goals.
 - `$MENTOR_HOME/repos/<root12>/notes.md`: repo-specific understanding (start with `# <RepoName>`), open gaps (`file:line`), and open vision disagreements.
 
-Run `repopin` (or `repopin --repo <path>`) to read `root_short` (`<root12>`) and `name`. Skip per-repository notes if the repository has no commits yet (`root_short` empty or non-Git). Read existing notes when orienting or after compaction, and create or update them lazily only on concrete evidence, pruning stale entries as code shifts.
+Run `python3 <skill-dir>/scripts/repo-id.py [path]` (`python` on Windows; `<skill-dir>` is the directory containing this `SKILL.md`) to read `id` (`<root12>`) and `name`. Skip per-repository notes if `id` is empty. Read existing notes when orienting or after compaction, and create or update them lazily only on concrete evidence, pruning stale entries as code shifts.
