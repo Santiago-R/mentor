@@ -1,87 +1,60 @@
 # Mentor
 
-AI coding agents ship features faster than you can absorb them. Mentor is a modular global skill pack that helps you stay in command of the codebase you are building.
+AI coding agents ship features faster than you can absorb them. `/mentor` ([skills/mentor/SKILL.md](./skills/mentor/SKILL.md)) keeps you in command of the code you build. It helps you understand live code at the depth your goal needs, debrief changes, or plan next steps.
 
-Mentor ships two skills. `/lesson` works standalone. `/mentor` composes `/lesson`:
+```text
+/mentor explain this repo
+/mentor let's improve the data pipeline
+/mentor debrief uncommitted changes
+```
 
-- `/lesson` ([skills/lesson/SKILL.md](./skills/lesson/SKILL.md)): Local HTML Lesson Workspace with focused file tabs, clickable concept cards, live SSE updates via `push`, syntax-highlighted files, and unified or side-by-side Git diffs using `diff2html` and `highlight.js`. Opens in T3 Code's side-by-side Preview pane or any local browser.
-- `/mentor` ([skills/mentor/SKILL.md](./skills/mentor/SKILL.md)): Repository mentor and design partner with Socratic teaching, progressive disclosure, light consent-based editing, natural live-code/Git awareness, and sparse external learning memory in `~/.mentor/`.
+What to expect:
 
-Try prompts like these:
-- `/lesson walk me through how authentication works in this repo`
-- `/mentor let's design webhook retries before we implement them`
+- Answers directly from live files and Git state with `file:line` pointers, revealing detail step by step.
+- Opens an interactive pane for a visual walkthrough (syntax-highlighted files, guided steps, git diffs).
+- Treats disagreement with current behavior as a design gap to evaluate.
+- Leaves repository files untouched during exploration and design.
+- Stores sparse learning notes outside your repositories at `~/.mentor/competencies.md` and `~/.mentor/repos/<root12>/notes.md` (set `MENTOR_HOME` to override).
 
 ## Installation
 
 Prerequisites: `git`, Python 3.12+, and [`uv`](https://docs.astral.sh/uv/).
 
-Clone this repository and link the skills into your detected harness directories:
-
 ```bash
 python3 install.py
 ```
 
-Use `python install.py` on Windows or `./install.py` on Unix. The installer syncs a shared gitignored `.venv/` from `uv.lock` via `uv sync --frozen --no-dev`, installs the `repopin` CLI on `PATH` via `uv tool install --editable --force packages/repopin`, and downloads SHA-256-verified `diff2html` and `highlight.js` files listed in `skills/lesson/scripts/workspace/vendor-manifest.json` into gitignored `skills/lesson/scripts/workspace/vendor/`. By default it links `skills/lesson` and `skills/mentor` into `~/.agents/skills`, plus `$CLAUDE_CONFIG_DIR/skills` (`~/.claude/skills`) and `~/.gemini/config/skills` when those config directories exist, and prunes dangling symlinks pointing into removed skills in this repository. Pass `--target DIR` to link into any other harness directory. Running `git pull` updates every linked harness at once.
-
-Useful options:
+By default, skills link into `~/.agents/skills`, plus `$CLAUDE_CONFIG_DIR/skills` (`~/.claude/skills`) and `~/.gemini/config/skills` when present. `git pull` updates every linked harness at once.
 
 | Option | Effect |
 | --- | --- |
-| `--skill NAME` | Install specific skill(s) only (repeatable; defaults to all). `--skill mentor` includes its required `lesson` sibling. |
-| `--target DIR` | Install into a specific skills directory instead of auto-detected harnesses (repeatable). |
-| `--setup-only` | Sync `.venv/`, install `repopin` CLI, and download vendor assets without linking skills (cannot be combined with `--target`, `--skill`, or `--uninstall`). |
+| `--skill NAME` | Install or uninstall specific skill(s) (repeatable). `mentor` includes `lesson`. |
+| `--target DIR` | Link into a specific skills directory instead of defaults (repeatable). |
+| `--setup-only` | Set up `.venv/`, `repopin`, and frontend assets without linking skills. |
 | `--uninstall` | Remove skill links pointing to this repository. |
-| `MENTOR_HOME=/custom/path` | Override the default `~/.mentor` memory directory (environment variable). |
+| `MENTOR_HOME` | Override the `~/.mentor` memory directory. |
 
-## How It Works
+> **Security:** The local browser workspace binds to `127.0.0.1`. It can read any non-`.git` file under the target directory (including `.env`), and any local process can push state to it.
 
-`/mentor` stores durable learning memory lazily as plain Markdown outside your target repositories (`~/.mentor/` by default):
+## Standalone Components
+
+`/lesson` ([skills/lesson/SKILL.md](./skills/lesson/SKILL.md)) also works on its own for interactive walkthroughs and diff debriefs without mentoring:
 
 ```text
-~/.mentor/
-├── competencies.md             # Tier 1: durable cross-repo technical competencies
-└── repos/
-    └── <root12>/
-        └── notes.md            # Tier 2: repo understanding, open gaps, vision disagreements
+/lesson walk me through how authentication works in this repo
 ```
 
-`/mentor` runs `repopin` to get `root_short` (`<root12>`) and `name`, skipping per-repo notes until a repository has its first commit. The directory layout is deterministic across renames, clones, worktrees, remote switches, and unrelated-history merges without scanning or renaming note files. Rather than maintaining commit checkpoints, `/mentor` checks live files and native `git status`, `git diff`, or `git log` whenever code may have shifted and prunes stale entries as it goes.
+Two standalone packages back the skills:
 
-`/lesson` runs `skills/lesson/scripts/lesson-workspace.py` with two subcommands emitting JSON against a single shared localhost hub on `127.0.0.1:26644` (overridable via `--port`), serving each registered checkout at a stable URL `http://127.0.0.1:26644/p/<pane12>/`:
-- `push --repo <path> [--port N] [lesson.json]` (reads from file path or stdin): registers the checkout in `localpane`'s SQLite store (`~/.cache/lesson/state.db` or `LESSON_CACHE_DIR`), validates the lesson JSON, pushes it live over SSE if the hub is already running, or saves it and spawns the detached hub automatically. Returns `{"status": "pushed", "running": true, "port": 26644, "path": "/p/<pane12>/", "url": "http://127.0.0.1:26644/p/<pane12>/", "reused": ...}`.
-- `serve --repo <path> [--port N] [--daemon] [--open]`: registers the checkout and reuses the running hub or binds `127.0.0.1:26644` using Starlette, Uvicorn, and `sse-starlette`. It serves `skills/lesson/scripts/workspace/` alongside read-only repository files and unified or side-by-side Git diffs. Run `python3 skills/lesson/scripts/lesson-workspace.py serve --repo <path> --daemon --open` to reopen cached lessons from the lesson header dropdown.
+- [`repopin`](./packages/repopin/README.md): returns a stable ID for any Git repository across renames, clones, worktrees, remote changes, and merges.
+- [`localpane`](./packages/localpane/README.md): gives any CLI tool or script a live localhost browser UI with SSE updates and per-key history.
 
-Each checkout's lesson history is keyed directly by its `checkout_root` (`pane_id`), so pre-Git, unborn, and committed checkouts keep the same URL and history without migration.
+## Future Directions
 
-Two standalone packages in this `uv` workspace back `/mentor` and `/lesson`:
-- [`packages/repopin`](./packages/repopin/README.md) (zero-dependency): worktree-, rename-, merge-, and pre-Git-safe repository identity (`identify()` and `repopin` CLI).
-- [`packages/localpane`](./packages/localpane/README.md): single-hub-per-app companion server on localhost with `/p/<pane12>/` instance routing, SQLite `instances` + history keyed by `pane_id`, scoped `/events` SSE, stdlib-only `push`, exact same-origin protection, detached startup, and idle auto-exit.
-
-The workspace inherits system colors and fonts via `Canvas`/`CanvasText` and `diff2html` theme variables.
-
-> **Security note:** `serve` binds to `127.0.0.1` with `TrustedHostMiddleware` (`127.0.0.1`, `localhost`), enforces exact same-origin (`http://<host>`) on all mutating HTTP methods, and requires `Content-Type: application/json` on `POST /p/<pane12>/api/state` to block cross-site browser writes. Any local process running on the same machine can still `POST` to `/p/<pane12>/api/state`, and `GET /p/<pane12>/api/file` can read any non-`.git` regular file under a registered checkout (including `.gitignore`d files such as `.env`). Do not point it at directories holding secrets you do not want displayed in your browser.
-
-## Design Principles
-
-Mentor focuses on repository learning as AI implements code and new features. It addresses knowledge debt during AI-assisted development. When developers do not understand a system, they struggle to steer its future evolution.
-
-Mastering the systems we create with AI keeps us at the wheel. We need to understand each system at the depth our goals require, no more and no less.
-
-Repository learning is now the main bottleneck in AI coding. Development moves through cycles of domain design, direction, code changes, and debriefing those changes. Existing agents can take instructions and write code, yet they rarely gauge understanding or discuss updated mental models after changes arrive. Mentor balances teaching current repository state with discovering what changes will meet goals not yet present in the code.
-
-Because a project in active development changes over time, we cannot rely on a rigid syllabus written in advance. Mastering a repository is an iterative loop where new understanding informs the next change. Learning needs to happen just in time against live files and stay one step ahead of the developer's trajectory.
-
-The target repository is the primary source material. Lessons are shown interactively and the mentor discloses progressively, guiding discovery with focused code references, hints, and pedagogical questions. The developer's answers during real work provide natural evidence for sparse memory updates without artificial quizzes.
-
-Disagreement with the code often signals a gap between the current implementation and the developer's vision rather than a misunderstanding. Mentor explains what the repository does today without assuming what it should do. It files vision disagreements separately from knowledge gaps.
-
-Mentor tracks durable cross-repository skills separately from ephemeral project notes. Instead of formal checkpoint watermarks, it stays grounded in live code and native Git (`git status`, `git diff`, `git log`), pruning stale notes naturally as the codebase evolves. Storing persistent memory outside target repositories avoids dirty working trees, prevents leaking personal notes into shared projects, and works across linked Git worktrees.
-
-During exploration and design, Mentor leaves repository files untouched unless asked. When the user requests changes, they stay uncommitted if the user wants to debrief the diff first.
+- Different lesson surface. Experiment with co-scrolling narrative beats beside a sticky code pane that updates files, diffs, and highlights as you scroll. Add concrete execution traces and focused code references ("show, don't tell") alongside highlighted code.
+- Pull-based interactive lessons. Add user-fillable fields in `/lesson` for prediction checks, line questions, and Anki review cards backed by `~/.mentor/`. The browser saves answers locally and the agent pulls them on your next chat turn.
 
 ## Testing
-
-Run the automated test suites for both workspace packages and the Mentor skills:
 
 ```bash
 uv run python -W error::DeprecationWarning -m unittest discover -s packages/repopin/tests -v

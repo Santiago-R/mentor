@@ -1,22 +1,23 @@
 # repopin
 
-Zero-dependency Python library and JSON CLI for stable repository identity.
+Get a stable JSON identity for any Git repository. The ID stays the same across renames, clones, worktrees, remote changes, and merges. Pass `--allow-non-git` to fall back to a path ID for plain directories.
 
-Identity stays stable across linked Git worktrees, renamed directories, fresh clones, remote URL changes (HTTPS, SSH, or removed remotes), and unrelated-history merges (`--first-parent --max-parents=0`). Pre-Git directories (with `--allow-non-git`) and unborn `git init` repositories fall back to a path-bound `path:<hash12>` ID until commit 1.
-
-## Usage
+```bash
+repopin --repo .
+```
 
 ```python
 from repopin import identify
 
 ident = identify(".")
-print(ident.stable_id)   # "git:a1b2c3d4e5f6" or "path:deadbeef1234"
-print(ident.root_short)  # "a1b2c3d4e5f6" or ""
-print(ident.name)        # canonical repository directory name
+print(ident.stable_id)   # "git:a1b2c3d4e5f6"
+print(ident.root_short)  # "a1b2c3d4e5f6"
+print(ident.name)        # repository directory name
 ```
 
-The CLI emits JSON to stdout and leaves the target repository untouched:
+Install from this repository with [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-repopin [--repo PATH] [--allow-non-git]
+uv tool install --editable ./packages/repopin
+uv add --editable ./packages/repopin
 ```

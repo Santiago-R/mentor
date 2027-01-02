@@ -9,7 +9,7 @@ description: >-
 
 # Lesson: Interactive Code Workspace
 
-Present code walkthroughs, architecture tours, and diff debriefs in a live local HTML workspace alongside syntax-highlighted repository files and interactive Git diffs. Skip the workspace for quick one-line lookups. Never write lesson JSON inside the target repository.
+Present code walkthroughs, architecture tours, and diff debriefs in a live local HTML workspace alongside syntax-highlighted repository files and interactive Git diffs. Never write lesson JSON inside the target repository.
 
 Here `<skill-dir>` is the directory containing this `SKILL.md`. Use `python` instead of `python3` on Windows.
 
@@ -49,6 +49,6 @@ python3 <skill-dir>/scripts/lesson-workspace.py push --repo <repo-root> <<'EOF'
 EOF
 ```
 
-To show a unified or side-by-side `diff2html` diff, set `"diff"` on a step or node to `"working"`, `"staged"`, or a Git range such as `"HEAD~1..HEAD"`, and optionally `"file"` to filter to one path. Use normal file view for untracked files. Keep `focusedFiles` and step text brief so the workspace stays scannable; leave deeper discussion for chat.
+To show a unified or side-by-side `diff2html` diff, set `"diff"` on a step or node to `"working"`, `"staged"`, or a Git range such as `"HEAD~1..HEAD"`, and optionally `"file"` to filter to one path. Use normal file view for untracked files. Keep `focusedFiles` and step descriptions brief so the workspace stays scannable; leave deeper discussion for chat.
 
 2. Open the workspace in the host preview or browser pane if available (passing `url`, or `port` and `path`, as that tool expects for localhost) and leave it open; otherwise share `url`. Running this skill is an explicit request to display the workspace. On later turns, call `push` again: when `reused` is `true`, the open workspace refreshes live over SSE; when `reused` is `false` (the hub started fresh), re-open or reload the preview pane at `url`. To reopen cached lessons without pushing a new one, run `python3 <skill-dir>/scripts/lesson-workspace.py serve --repo <repo-root> --daemon` and open the reported `url`/`port`+`path` the same way.
